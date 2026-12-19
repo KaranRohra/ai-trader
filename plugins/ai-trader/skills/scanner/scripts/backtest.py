@@ -11,7 +11,7 @@
 - The weekly loss limit and drawdown halt from the risk block are simulated (turn off with --no-limits).
 - Benchmark: the strategy's own index (strategy.json "benchmark" picks another, or "none"); --benchmark overrides.
 - Costs: delivery ~0.12% per side for STT/stamp/exchange/GST + ₹16 DP charge per sell and 0 brokerage (Zerodha);
-  another active broker's brokerage per order and DP charge come from its profile (skills/brokers).
+  the strategy's own broker's brokerage per order and DP charge come from its profile (skills/brokers).
 """
 import csv
 import datetime as dt
@@ -29,7 +29,7 @@ from scan import EQ_DIR, HOME, Panel, assign_ranks, log, update
 
 COST_SIDE = 0.0012
 DP_CHARGE = 16.0
-BROKERAGE = 0.0      # per order; set from the active broker's profile in run_backtest (Zerodha: 0)
+BROKERAGE = 0.0      # per order; set from the strategy's broker profile in run_backtest (Zerodha: 0)
 BROKER_NAME = "Zerodha"
 DELIST_DAYS = 20
 WEEKLY_LEVELS = [3, 4, 5, 6, 8, 10, 12, 15, 20]
@@ -539,8 +539,14 @@ def warmup_start(st, start):
     return start - dt.timedelta(days=max(430, int(st.history * 1.5) + 60))
 
 
-def bot_capital():
-    return float((engine.config() or {}).get("capital") or 100000)
+def bot_capital(sid=None):
+    """Default starting capital: the strategy's money on the bot, else ₹1,00,000."""
+    c = engine.config() or {}
+    if sid:
+        import books
+        if books.entry(sid, c):
+            return books.amount(sid, c) or 100000.0
+    return 100000.0
 
 
 def summary_card(summary, report_path=None):
@@ -608,11 +614,18 @@ def summary_card(summary, report_path=None):
     return "\n".join(lines + footer)
 
 
-def use_broker_costs():
-    """The active broker's brokerage and DP charge (Zerodha's defaults when it's Zerodha or not set)."""
+def strategy_broker(st):
+    """The broker a strategy trades through: its setup's pick (a draft), else its broker on the bot, else the
+    default broker."""
+    pick = ((getattr(st, "data", None) or {}).get("_allocation") or {}).get("broker")
+    return pick or engine.strategy_broker_id(st.id)
+
+
+def use_broker_costs(bid=None):
+    """A broker's brokerage and DP charge (Zerodha's defaults when it's Zerodha or not set)."""
     global BROKERAGE, DP_CHARGE, BROKER_NAME
-    BROKER_NAME = engine.broker_words()["name"]
-    costs = engine.broker_costs()
+    BROKER_NAME = engine.broker_words(engine.broker_profile(bid))["name"]
+    costs = engine.broker_costs(bid)
     if costs:
         BROKERAGE = costs[0]
         if costs[1] is not None:
@@ -620,11 +633,11 @@ def use_broker_costs():
 
 
 def run_backtest(args):
-    use_broker_costs()
     base = engine.load(args.strategy)
+    use_broker_costs(strategy_broker(base))
     st = _variant(base, args.set)
     if args.capital is None:
-        args.capital = bot_capital()
+        args.capital = bot_capital(base.id)
     if st.risk is None:
         raise engine.StrategyError("no risk settings to test with: confirm the strategy's risk block or pass "
                                    "--set risk.sizing='{\"type\": \"risk\", \"pct\": 1}' etc.")

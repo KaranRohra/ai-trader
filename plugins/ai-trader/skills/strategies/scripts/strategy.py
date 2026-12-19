@@ -4,10 +4,15 @@
 A strategy is a folder: strategy.json (settings, stop/target, the user's risk answers, rules in words)
 + strategy.py (the buy/sell logic: any technical rule, written by Claude from the user's words).
 
+The bot can run several strategies at once. Each one on the bot has its own money (₹, chosen by the user), its own
+mode (PAPER or LIVE) and a place in the priority order (when two LIVE strategies want the same stock on the same
+day, the one higher up takes it). See scanner/scripts/books.py.
+
 Looking
-  list                                 ready-made strategies + the user's own, which one is active
-  show --id X                          one strategy's rules and risk answers in plain words
-  summary                              the active strategy in a few lines (top of every trading-day run)
+  list                                 ready-made strategies + the user's own, and which are on the bot
+  show --id X                          one strategy's rules, risk answers, money and mode in plain words
+  summary                              every strategy on the bot in a few lines (top of every trading-day run)
+  bot                                  the strategies on the bot: priority, money, mode, status, account limits
   vocabulary                           how to write a strategy script: the contract, helpers and examples
   check-request --text "..."           does a strategy description ask for data the bot doesn't have (fundamentals)?
 
@@ -17,11 +22,24 @@ Setting up a strategy (the chat flow: draft -> check -> answers -> review -> con
   check --id X                         every guardrail on the draft + real example signals to show the user
   questions --id X                     every question still to answer, with the current value and suggestion
   answer --id X --field F --value V    check one answer; saved to the draft only if it's valid
+  answer --id X --field amount|mode|broker   a new strategy's money (₹), PAPER/LIVE and broker (asked before its risk
+                                       questions)
   review --id X [--backtest S.json]    the review screen (only when every answer is in and the checks pass;
                                        a backtest of exactly these settings can be shown on it)
-  confirm --id X [--activate]          save the reviewed draft as the user's strategy (only after review)
+  confirm --id X                       save the reviewed draft; a new strategy goes on the bot with its money, mode
+                                       and broker
   cancel --id X                        throw the draft away
-  activate --id X                      switch the bot to an already confirmed strategy
+
+Running several strategies
+  add --id X --amount ₹ --mode PAPER|LIVE [--broker B] [--position N]   put a confirmed strategy on the bot
+  brokers                              the brokers a strategy can trade through (connected ones) and who uses each
+  set-broker --id X --broker B         trade it through another broker (only while it has no open LIVE positions)
+  pause --id X / resume --id X         pause: no new buys; its open positions keep their stops, targets and sell rules
+  remove --id X                        take it off the bot (only once it has no open positions)
+  set-amount --id X --amount ₹         change its money (the difference is added / taken out, not counted as profit)
+  set-mode --id X --mode PAPER|LIVE [--amount ₹]   move it; open positions stay in their old mode until they close
+  order --ids a,b,c                    the priority order
+  account-risk --weekly W|none --halt H|none   account-wide limits for the LIVE account (asked once 2+ strategies are LIVE)
 
 The bot trades a strategy only after the user confirmed it on the review screen.
 """
@@ -37,6 +55,7 @@ from pathlib import Path
 SCANNER = Path(__file__).resolve().parents[2] / "scanner" / "scripts"
 sys.path.insert(0, str(SCANNER))
 import engine  # noqa: E402
+import books  # noqa: E402
 
 DRAFTS = engine.USER_STRATEGIES / "drafts"
 UNIVERSE_NAMES = {"nifty50": "NIFTY 50", "nifty100": "NIFTY 100", "nifty200": "NIFTY 200", "nifty500": "NIFTY 500",
@@ -89,9 +108,49 @@ def _rupees(x):
     return ("-" if x < 0 else "") + "₹" + (head + "," + tail if head else tail)
 
 
-def _capital():
+def _capital(sid=None, d=None):
+    """The money the rupee examples use: the draft's amount, else the strategy's money on the bot, else ₹1,00,000."""
+    amt = ((d or {}).get("_allocation") or {}).get("amount")
+    if amt:
+        return float(amt)
     c = engine.config() or {}
-    return float(c.get("capital") or 100000)
+    if sid and books.entry(sid, c):
+        return books.amount(sid, c) or 100000.0
+    return 100000.0
+
+
+def _bid(d):
+    """The broker a strategy (or a setup draft) trades through: its setup's pick, its broker on the bot, or the
+    default broker."""
+    return ((d or {}).get("_allocation") or {}).get("broker") or engine.strategy_broker_id((d or {}).get("id"))
+
+
+def brokers_available():
+    """Brokers a strategy can trade through: every confirmed profile (ready-made and connected)."""
+    c = engine.config() or {}
+    used = {}
+    for e in books.entries(c) if c else []:
+        used.setdefault(e.get("broker") or engine.default_broker_id(c), []).append(e["id"])
+    res = {}
+    for root in (engine.BROKER_LIBRARY, engine.USER_BROKERS):
+        for p in sorted(root.glob("*.json")) if root.exists() else []:
+            d = engine.read_json(p) or {}
+            if d.get("id") and d.get("confirmed"):
+                res[d["id"]] = {"id": d["id"], "name": d.get("short_name") or d.get("name"),
+                                "manual": d.get("execution") == "manual", "protection": d.get("protection"),
+                                "protection_words": engine.PROTECTION_WORDS.get(d.get("protection")),
+                                "tested": bool(d.get("tested")), "default": d["id"] == engine.default_broker_id(c),
+                                "used_by": used.get(d["id"], [])}
+    return sorted(res.values(), key=lambda x: (not x["default"], x["id"]))
+
+
+def _broker_name(bid):
+    return engine.broker_words(engine.broker_profile(bid))["name"]
+
+
+def _on_bot(sid):
+    c = engine.config()
+    return bool(c and books.entry(sid, c))
 
 
 def _fmt(text, params):
@@ -159,13 +218,13 @@ def sells_words(d):
     if d.get("max_hold_days"):
         lines.append(f"Time exit after {d['max_hold_days']} sessions")
     if st or tg:
-        lines.append(protection_line(bool(st), bool(tg)))
+        lines.append(protection_line(bool(st), bool(tg), _bid(d)))
     return lines
 
 
-def protection_line(st, tg):
-    """How the stop / target are kept, for the active broker (from its profile)."""
-    b = engine.broker_words()
+def protection_line(st, tg, bid=None):
+    """How the stop / target are kept at the strategy's broker (from its profile)."""
+    b = engine.broker_words(engine.broker_profile(bid))
     name, prot, manual, oname = b["name"], b["protection"], b["manual"], b.get("order_name", "GTT order")
     what = "Stop and target are" if st and tg else "Stop is" if st else "Target is"
     by = "you place " if manual else ""
@@ -198,7 +257,7 @@ def regime_words(rule):
     return f"buy only while NIFTY 500 is {side} its {m.group(3)}-day {kind}"
 
 
-def risk_words(r, capital):
+def risk_words(r, capital, bid=None):
     """(label, value, meaning) rows for the review screen."""
     rows = []
     sz = r.get("sizing")
@@ -214,16 +273,16 @@ def risk_words(r, capital):
         rows.append(("Max position size", f"{_num(v)}%" if v else "No cap", f"at most {_rupees(capital * v / 100)} in one stock" if v else "cash still limits it"))
     if "weekly_loss_limit_pct" in r:
         v = r["weekly_loss_limit_pct"]
-        rows.append(("Weekly loss limit", f"-{_num(v)}%" if v else "None", "no new buys for the rest of the week" if v else "never pauses for a bad week"))
+        rows.append(("Weekly loss limit", f"-{_num(v)}%" if v else "None", f"after a {_rupees(capital * v / 100)} loss in a week, no new buys until Monday" if v else "never pauses for a bad week"))
     if "halt_drawdown_pct" in r:
         v = r["halt_drawdown_pct"]
-        rows.append(("Drawdown halt", f"-{_num(v)}%" if v else "None", "from peak equity: no new buys until you review" if v else "never halts on a drawdown"))
+        rows.append(("Drawdown halt", f"-{_num(v)}%" if v else "None", "from this strategy's best level: no new buys until you review" if v else "never halts on a drawdown"))
     if "regime" in r:
         v = r["regime"]
         rows.append(("Market filter", "On" if v else "None", regime_words(v) if v else "buys in any market"))
     if "broker_stop_required" in r:
         rows.append(("Stop at broker", "Required" if r["broker_stop_required"] else "Not required",
-                     f"every position gets a stop order kept at {engine.broker_words()['name']} (GTT)"
+                     f"every position gets a stop order kept at {_broker_name(bid)} (GTT)"
                      if r["broker_stop_required"] else "positions may run without a broker stop"))
     if "stops_only_up" in r:
         rows.append(("Stops only move up", "Yes" if r["stops_only_up"] else "No", ""))
@@ -311,7 +370,14 @@ def _risk_problem(field, value, d):
 
 def _missing(d):
     risk = d.get("risk") or {}
-    return [k for k in engine.RISK_FIELDS if k not in risk]
+    alloc = d.get("_allocation") or {}
+    first = [] if _on_bot(d["id"]) else [k for k in ("amount", "mode", "broker") if not alloc.get(k)]
+    return first + [k for k in engine.RISK_FIELDS if k not in risk]
+
+
+def _alloc_key(d):
+    a = d.get("_allocation") or {}
+    return f"|{a.get('amount')}|{a.get('mode')}|{a.get('broker')}" if a else ""
 
 
 def cmd_draft(a):
@@ -433,7 +499,15 @@ def cmd_questions(a):
     p = d.get("params") or {}
     settings = [{"field": f"params.{k}", "current": v, "tunable_range": (d.get("tunable") or {}).get(k)} for k, v in p.items()]
     settings += [{"field": f, "current": d.get(f) if "." not in f else d["execution"][f.split(".")[1]]} for f in SETTING_FIELDS]
-    out({"id": d["id"], "capital": _capital(),
+    alloc = d.get("_allocation") or {}
+    out({"id": d["id"], "capital": _capital(d["id"], d),
+         "step_money": None if _on_bot(d["id"]) else {
+             "note": "a new strategy: ask its money (₹), PAPER/LIVE and its broker first - the rupee examples of the "
+                     "risk questions use the amount",
+             "amount": alloc.get("amount"), "mode": alloc.get("mode"), "broker": alloc.get("broker"),
+             "brokers": brokers_available(),
+             "bot_now": [{"id": e["id"], "mode": e["mode"], "broker": e.get("broker"), "amount": books.amount(e["id"])}
+                         for e in books.entries()] if engine.config() else []},
          "step_settings": {"note": "show the strategy's settings in plain words and ask Keep / Change", "settings": settings,
                            "in_words": sells_words(d) + orders_words(d)},
          "risk_popup_a": [{"field": k, "question": engine.RISK_FIELDS[k], "answered": k in risk, "answer": risk.get(k),
@@ -451,6 +525,39 @@ def cmd_answer(a):
     except ValueError:
         value = a.value
     f = a.field
+    if f in ("amount", "mode", "broker"):
+        if _on_bot(d["id"]):
+            fail(f"'{d['id']}' is already on the bot: change its money with set-amount, its mode with set-mode and "
+                 "its broker with set-broker", field=f)
+        alloc = d.setdefault("_allocation", {})
+        if f == "amount":
+            try:
+                v = float(str(value).replace(",", "").replace("₹", ""))
+            except ValueError:
+                fail("the amount must be a number of rupees, e.g. 50000", field=f, ask_again=True)
+            if v <= 0:
+                fail("the amount must be more than ₹0", field=f, ask_again=True)
+            alloc["amount"] = v
+            words = [f"{_rupees(v)} for {d['name']}: its trades are sized on this money only"]
+        elif f == "broker":
+            ok = {b["id"]: b for b in brokers_available()}
+            bid = str(value).strip().lower()
+            if bid not in ok:
+                fail(f"'{value}' isn't a connected broker. Connected: {', '.join(ok) or 'none'}. Connect another "
+                     "with the brokers skill first", field=f, ask_again=True, brokers=list(ok))
+            alloc["broker"] = bid
+            b = ok[bid]
+            words = [f"{b['name']}: its orders go there" + (" (you place them: Manual mode)" if b["manual"] else "")
+                     + f"; stops: {b['protection_words']}"]
+        else:
+            m = str(value).upper()
+            if m not in books.MODES:
+                fail("mode must be PAPER or LIVE", field=f, ask_again=True)
+            alloc["mode"] = m
+            words = ["PAPER: real data, simulated orders" if m == "PAPER" else "LIVE: real orders with real money"]
+        _save_draft(d)
+        out({"ok": True, "field": f, "saved_to_draft": alloc[f], "in_words": words, "still_to_answer": _missing(d)})
+        return
     if f in engine.RISK_FIELDS:
         prob = _risk_problem(f, value, d)
         if prob:
@@ -458,7 +565,7 @@ def cmd_answer(a):
         if not isinstance(d.get("risk"), dict):
             d["risk"] = {}
         d["risk"][f] = value
-        words = [" ".join(x for x in row if x) for row in risk_words({f: value}, _capital())]
+        words = [" ".join(x for x in row if x) for row in risk_words({f: value}, _capital(d["id"], d), _bid(d))]
     else:
         new = json.loads(json.dumps(d))
         keys = f.split(".")
@@ -516,9 +623,9 @@ def cmd_review(a):
                              risk=dict(d["risk"], confirmed="review")), None, script)
     except engine.StrategyError as e:
         fail(f"the answers don't work together: {e}", ask_again=True)
-    cap = _capital()
+    cap = _capital(d["id"], d)
     c = engine.config() or {}
-    rows = risk_words(d["risk"], cap)
+    rows = risk_words(d["risk"], cap, _bid(d))
     w = max(len(r[0]) for r in rows)
     risk_lines = [f"{lab.ljust(w)}  {val}" + (f"  → {mean}" if mean else "") for lab, val, mean in rows]
     sections = [("WHAT IT BUYS", buys_words(d)), ("WHEN IT SELLS", sells_words(d)), ("ORDERS", orders_words(d)),
@@ -536,9 +643,37 @@ def cmd_review(a):
               [f"NIFTY 500 same period: CAGR {f['nifty500_cagr_pct']:.1f}% · max drawdown {f.get('nifty500_max_drawdown_pct') or 0:.1f}%"]
               if f.get("nifty500_cagr_pct") is not None else []),
             "Costs included. A backtest is history, not a forecast."] + ([f"Full report: {bt['report']}"] if bt.get("report") else [])))
-    title = f"Your strategy: {d['name']} ({d['version']})          Capital {_rupees(cap)} · {c.get('mode', 'PAPER')}"
+    bid = _bid(d)
+    bname = _broker_name(bid)
+    if _on_bot(d["id"]):
+        e = books.entry(d["id"], c)
+        mode = e["mode"].upper()
+        money = f"Money {_rupees(books.amount(d['id'], c))} · {mode} · {bname}"
+        others = [x for x in books.entries(c) if x["id"] != d["id"]]
+    else:
+        alloc = d.get("_allocation") or {}
+        mode = alloc.get("mode", "PAPER").upper()
+        money = f"Money {_rupees(cap)} · {mode} · {bname}"
+        others = books.entries(c) if c else []
+    if mode == "LIVE":
+        prof = engine.broker_profile(bid) or {}
+        notes = []
+        if d["risk"].get("broker_stop_required") and prof.get("protection") not in engine.KEPT_AT_BROKER:
+            notes.append(f"{bname} can't keep a stop order between runs, but your answer requires one: no LIVE buys "
+                         "until you change the broker or that answer")
+        if not prof.get("tested") and not prof.get("first_live_order") and prof.get("execution") != "manual":
+            notes.append(f"{bname} isn't tested by the plugin's author: its first real order is shown to you before "
+                         "it's placed")
+        notes.append(f"Its money ({_rupees(books.amount(d['id'], c) if _on_bot(d['id']) else cap)}) should be in "
+                     f"your {bname} account")
+        sections.append((f"BROKER: {bname}", notes))
+    if others:
+        sections.append(("THE OTHER STRATEGIES ON THE BOT (each trades its own money)", [
+            f"{x['id']}: {_rupees(books.amount(x['id'], c))} · {x['mode']} · {_broker_name(x.get('broker'))}"
+            + (" · paused" if x.get("status") == "paused" else "") for x in others]))
+    title = f"Your strategy: {d['name']} ({d['version']})          {money}"
     card = _box(title, sections, ["Start with these rules   ·   Change something   ·   Cancel"])
-    d["_reviewed"] = _fingerprint(d, script)
+    d["_reviewed"] = _fingerprint(d, script) + _alloc_key(d)
     engine.write_json(_draft_dir(d["id"]) / engine.SETTINGS_FILE, d)
     out({"ok": True, "review_screen": card,
          "next": "show review_screen exactly as is (in a code block), then ask: Start with these rules / Change something / Cancel"})
@@ -559,7 +694,7 @@ def archive(data, script):
 
 def cmd_confirm(a):
     d, script = _load_draft(a.id)
-    if d.get("_reviewed") != _fingerprint(d, script):
+    if d.get("_reviewed") != _fingerprint(d, script) + _alloc_key(d):
         fail("the review screen hasn't been shown for these exact answers. Run review, show it, and confirm after the user picks Start")
     final = {k: v for k, v in d.items() if not k.startswith("_")}
     final["risk"] = dict(d["risk"], confirmed=dt.date.today().isoformat())
@@ -578,10 +713,14 @@ def cmd_confirm(a):
     except engine.StrategyError as e:
         fail(str(e))
     archive(final, script)
+    alloc = d.get("_allocation") or {}
     shutil.rmtree(_draft_dir(d["id"]))
     res = {"ok": True, "saved": d["id"], "version": final["version"], "confirmed": final["risk"]["confirmed"]}
-    if a.activate:
-        res["activated"] = _activate(d["id"])
+    if not _on_bot(d["id"]) and alloc.get("amount") and alloc.get("mode"):
+        res["added_to_bot"] = _add(d["id"], alloc["amount"], alloc["mode"], broker=alloc.get("broker"))
+    elif _on_bot(d["id"]):
+        res["note"] = ("already on the bot: the next trading-day uses these rules (its money, mode and broker are "
+                       "unchanged)")
     out(res)
 
 
@@ -591,28 +730,113 @@ def cmd_cancel(a):
     out({"ok": True, "cancelled": a.id, "note": "nothing was saved"})
 
 
-def _activate(sid):
+def _add(sid, amount, mode, position=None, broker=None):
     try:
         st = engine.load(sid)
     except engine.StrategyError as e:
         fail(str(e))
     if not st.risk_confirmed or st.folder.parent != engine.USER_STRATEGIES:
         fail(f"'{sid}' hasn't been confirmed on the review screen yet. Set it up first (draft -> check -> answers -> review -> confirm)")
+    if engine.config() is None:
+        fail("not set up yet - run the trading-setup skill first")
+    try:
+        e = books.add(sid, amount, mode, position, broker=broker)
+    except books.BookError as err:
+        fail(str(err))
+    c = engine.config()
+    return {"strategy": sid, "version": st.version, "amount": books.amount(sid, c), "mode": e["mode"],
+            "broker": e["broker"],
+            "priority": [x["id"] for x in books.entries(c)].index(sid) + 1,
+            "account_limits_needed": books.account_limits_needed(c) and not (c.get("account_risk") or {}).get("confirmed"),
+            "note": ("two or more strategies now trade LIVE: ask the user the account-wide limits (account-risk)"
+                     if books.account_limits_needed(c) and not (c.get("account_risk") or {}).get("confirmed") else None)}
+
+
+def _book_call(fn, *args, **kw):
+    try:
+        return fn(*args, **kw)
+    except books.BookError as e:
+        fail(str(e))
+
+
+def cmd_add(a):
+    out(dict({"ok": True}, **_add(a.id, a.amount, a.mode, a.position, broker=a.broker)))
+
+
+def cmd_pause(a):
+    e = _book_call(books.set_status, a.id, "paused")
+    held = [p["symbol"] for p in books.positions() if books.pos_sid(p) == a.id]
+    out({"ok": True, "paused": a.id, "mode": e["mode"], "open_positions_still_managed": held,
+         "note": "no new buys; open positions keep their stops, targets and sell rules until they close"})
+
+
+def cmd_resume(a):
+    e = _book_call(books.set_status, a.id, "active")
+    out({"ok": True, "resumed": a.id, "mode": e["mode"]})
+
+
+def cmd_remove(a):
+    _book_call(books.remove, a.id)
+    out({"ok": True, "removed": a.id, "note": "its trades and history stay in the journal and on the dashboard"})
+
+
+def cmd_set_amount(a):
+    out(dict({"ok": True}, **_book_call(books.set_amount, a.id, a.amount)))
+
+
+def cmd_set_mode(a):
+    res = _book_call(books.set_mode, a.id, a.mode, a.amount)
+    c = engine.config()
+    res["account_limits_needed"] = books.account_limits_needed(c) and not (c.get("account_risk") or {}).get("confirmed")
+    out(dict({"ok": True}, **res))
+
+
+def cmd_set_broker(a):
+    out(dict({"ok": True}, **_book_call(books.set_broker, a.id, a.broker)))
+
+
+def cmd_brokers(a):
+    out({"brokers": brokers_available(), "default": engine.default_broker_id(),
+         "note": "connect another broker with the brokers skill"})
+
+
+def cmd_order(a):
+    ids = [x.strip() for x in a.ids.split(",") if x.strip()]
+    out({"ok": True, "priority": _book_call(books.reorder, ids)})
+
+
+def cmd_account_risk(a):
+    out({"ok": True, "account_risk": _book_call(books.set_account_risk, a.weekly, a.halt),
+         "applies_to": "the LIVE account: every LIVE strategy together"})
+
+
+def cmd_bot(a):
     c = engine.config()
     if c is None:
         fail("not set up yet - run the trading-setup skill first")
-    prev = c.get("active_strategy")
-    c["active_strategy"] = sid
-    c.setdefault("strategy_history", []).append({"date": dt.date.today().isoformat(), "from": prev, "to": sid})
-    engine.write_json(engine.CONFIG, c)
-    pos = engine.read_json(engine.HOME / "positions.json", {}).get("positions", [])
-    others = [p["symbol"] for p in pos if (p.get("strategy") or engine.LEGACY_ID) != sid]
-    return {"active": sid, "previous": prev, "version": st.version, "open_positions_from_other_strategies": others,
-            "note": ("those positions keep the stop, target and sell rules of the strategy that opened them") if others else None}
+    bs, accts = books.all_books(c)
+    rows = []
+    for n, e in enumerate(books.entries(c), 1):
+        b = next(x for x in bs if x["strategy"] == e["id"] and x["mode"] == e["mode"].upper())
+        st = _load_quiet(e["id"])
+        rows.append({"priority": n, "id": e["id"], "name": st.name if st else e["id"], "version": st.version if st else None,
+                     "mode": e["mode"], "broker": e.get("broker"), "status": e.get("status", "active"),
+                     "amount": books.amount(e["id"], c), "equity": b["equity"], "return_pct": b["return_pct"],
+                     "open_positions": b["open_positions"]})
+    ar = c.get("account_risk") or {}
+    out({"strategies": rows, "accounts": {m: {k: v[k] for k in ("funded", "equity", "return_pct", "open_positions",
+                                                                "by_broker")} for m, v in accts.items()},
+         "account_limits": {"weekly_loss_limit_pct": ar.get("weekly_loss_limit_pct"),
+                            "halt_drawdown_pct": ar.get("halt_drawdown_pct"), "confirmed": ar.get("confirmed"),
+                            "needed": books.account_limits_needed(c)},
+         "removed": [x["id"] for x in c.get("removed_strategies") or []]})
 
 
-def cmd_activate(a):
-    out(dict({"ok": True}, **_activate(a.id)))
+def _load_quiet(sid):
+    try:
+        return engine.load(sid)
+    except engine.StrategyError:
+        return None
 
 # ---------------------------------------------------------------- looking
 
@@ -625,7 +849,8 @@ def _load(ref):
 
 
 def cmd_list(a):
-    active = engine.active_id()
+    c = engine.config()
+    on = {e["id"]: (n, e) for n, e in enumerate(books.entries(c), 1)} if c else {}
     rows = []
     for sid in sorted(set(engine.library_ids()) | set(engine.user_ids())):
         try:
@@ -633,38 +858,65 @@ def cmd_list(a):
         except engine.StrategyError as e:
             rows.append({"id": sid, "error": str(e)})
             continue
+        n, e = on.get(sid, (None, None))
         rows.append({"id": sid, "name": st.name, "version": st.version, "style": st.data.get("style"),
                      "ready_made": sid in engine.library_ids(), "set_up_by_you": st.risk_confirmed,
-                     "active": sid == active, "draft_in_progress": (_draft_dir(sid) / engine.SETTINGS_FILE).exists(),
+                     "on_bot": bool(e), "priority": n, "mode": e["mode"] if e else None,
+                     "broker": e.get("broker") if e else None,
+                     "status": e.get("status", "active") if e else None,
+                     "amount": books.amount(sid, c) if e else None,
+                     "draft_in_progress": (_draft_dir(sid) / engine.SETTINGS_FILE).exists(),
                      "about": st.data.get("about")})
-    out({"active": active, "strategies": rows})
+    out({"on_bot": [e["id"] for e in books.entries(c)] if c else [], "strategies": rows})
 
 
 def cmd_show(a):
     st = _load(a.id)
     d = st.data
-    rows = risk_words(d["risk"], _capital()) if st.risk_confirmed else []
+    cap = _capital(st.id)
+    rows = risk_words(d["risk"], cap, _bid(d)) if st.risk_confirmed else []
     sug = d.get("risk_suggested")
+    c = engine.config()
+    e = books.entry(st.id, c) if c else None
     out({"id": st.id, "name": st.name, "version": st.version, "about": d.get("about"), "source": d.get("source"),
          "style": d.get("style"), "what_it_buys": buys_words(d), "when_it_sells": sells_words(d), "orders": orders_words(d),
          "your_risk_rules": [" ".join(x for x in r if x) for r in rows] if rows else "not set up yet",
          "confirmed_on": (d.get("risk") or {}).get("confirmed"),
-         "suggested_risk": [" ".join(x for x in r if x) for r in risk_words(sug, _capital())] if sug else None,
-         "suggestion_basis": (sug or {}).get("basis"), "folder": str(st.folder), "active": st.id == engine.active_id()})
+         "suggested_risk": [" ".join(x for x in r if x) for r in risk_words(sug, cap, _bid(d))] if sug else None,
+         "suggestion_basis": (sug or {}).get("basis"), "folder": str(st.folder),
+         "on_bot": bool(e), "money": books.amount(st.id, c) if e else None, "mode": e["mode"] if e else None,
+         "broker": e.get("broker") if e else None,
+         "status": e.get("status", "active") if e else None})
 
 
 def cmd_summary(a):
-    sid = engine.active_id()
-    if not sid:
-        out({"active": None, "lines": ["No strategy set up yet - use the strategies skill"]})
+    c = engine.config()
+    ents = books.entries(c) if c else []
+    if not ents:
+        out({"strategies": [], "lines": ["No strategy on the bot yet - use the strategies skill"]})
         return
-    st = _load(sid)
-    d = st.data
-    lines = [f"{st.name} {st.version}" + ("" if st.risk_confirmed else "  (NOT CONFIRMED - no new buys)")]
-    if st.risk_confirmed:
-        lines.append(" · ".join(f"{lab} {val}" for lab, val, _ in risk_words(d["risk"], _capital())))
-    lines.append("Sells: " + " · ".join(sells_words(d)[:3]))
-    out({"active": sid, "lines": lines})
+    lines = []
+    for n, e in enumerate(ents, 1):
+        st = _load_quiet(e["id"])
+        if st is None:
+            lines.append(f"{n}. {e['id']}: can't be loaded - no new buys")
+            continue
+        tag = f"{e['mode']} · {_rupees(books.amount(e['id'], c))} · {_broker_name(e.get('broker'))}" + \
+            (" · PAUSED" if e.get("status") == "paused" else "")
+        lines.append(f"{n}. {st.name} {st.version} ({tag})" + ("" if st.risk_confirmed else "  (NOT CONFIRMED - no new buys)"))
+        if st.risk_confirmed:
+            lines.append("   " + " · ".join(f"{lab} {val}" for lab, val, _ in
+                                            risk_words(st.data["risk"], books.amount(e["id"], c), e.get("broker"))))
+        lines.append("   Sells: " + " · ".join(sells_words(st.data)[:3]))
+    ar = c.get("account_risk") or {}
+    if books.account_limits_needed(c):
+        if ar.get("confirmed"):
+            w, h = ar.get("weekly_loss_limit_pct"), ar.get("halt_drawdown_pct")
+            lines.append(f"LIVE account limits: weekly loss {('-' + _num(w) + '%') if w else 'none'} · "
+                         f"drawdown halt {('-' + _num(h) + '%') if h else 'none'}")
+        else:
+            lines.append("LIVE account limits: NOT ANSWERED YET - no new LIVE buys until they are (strategies skill)")
+    out({"strategies": [e["id"] for e in ents], "lines": lines})
 
 
 def cmd_vocabulary(a):
@@ -752,9 +1004,33 @@ def main():
     p.add_argument("--id", required=True)
     p.add_argument("--new", action="store_true", help="an empty draft for the user's own strategy")
     p.add_argument("--restart", action="store_true")
-    for name in ("check", "questions", "cancel", "activate"):
+    for name in ("check", "questions", "cancel", "pause", "resume", "remove"):
         p = sub.add_parser(name)
         p.add_argument("--id", required=True)
+    sub.add_parser("bot")
+    for name in ("add", "activate"):  # activate: the Part 2-4 name
+        p = sub.add_parser(name)
+        p.add_argument("--id", required=True)
+        p.add_argument("--amount", type=float, required=True, help="the money for this strategy in ₹")
+        p.add_argument("--mode", required=True, type=str.upper, choices=["PAPER", "LIVE"])
+        p.add_argument("--position", type=int, help="place in the priority order (default: last)")
+        p.add_argument("--broker", help="the broker it trades through (default: the default broker)")
+    sub.add_parser("brokers")
+    p = sub.add_parser("set-broker")
+    p.add_argument("--id", required=True)
+    p.add_argument("--broker", required=True)
+    p = sub.add_parser("set-amount")
+    p.add_argument("--id", required=True)
+    p.add_argument("--amount", type=float, required=True)
+    p = sub.add_parser("set-mode")
+    p.add_argument("--id", required=True)
+    p.add_argument("--mode", required=True, type=str.upper, choices=["PAPER", "LIVE"])
+    p.add_argument("--amount", type=float, help="the new book's money (default: what it's worth now)")
+    p = sub.add_parser("order")
+    p.add_argument("--ids", required=True, help="every strategy on the bot, comma-separated, first = highest priority")
+    p = sub.add_parser("account-risk")
+    p.add_argument("--weekly", required=True, help="LIVE account weekly loss limit in % (e.g. 8) or none")
+    p.add_argument("--halt", required=True, help="LIVE account drawdown halt in % (e.g. 25) or none")
     p = sub.add_parser("answer")
     p.add_argument("--id", required=True)
     p.add_argument("--field", required=True)
@@ -764,12 +1040,15 @@ def main():
     p.add_argument("--backtest", help="summary.json of a backtest of this draft, to show on the review screen")
     p = sub.add_parser("confirm")
     p.add_argument("--id", required=True)
-    p.add_argument("--activate", action="store_true")
+    p.add_argument("--activate", action="store_true", help="(older flag, not needed: a new strategy goes on the bot "
+                                                           "with the money and mode from its draft)")
     a = ap.parse_args()
     {"list": cmd_list, "show": cmd_show, "summary": cmd_summary, "vocabulary": cmd_vocabulary,
      "check-request": cmd_check_request, "draft": cmd_draft, "check": cmd_check, "questions": cmd_questions,
      "answer": cmd_answer, "review": cmd_review, "confirm": cmd_confirm, "cancel": cmd_cancel,
-     "activate": cmd_activate}[a.cmd](a)
+     "add": cmd_add, "activate": cmd_add, "pause": cmd_pause, "resume": cmd_resume, "remove": cmd_remove,
+     "set-amount": cmd_set_amount, "set-mode": cmd_set_mode, "order": cmd_order, "account-risk": cmd_account_risk,
+     "bot": cmd_bot, "brokers": cmd_brokers, "set-broker": cmd_set_broker}[a.cmd](a)
 
 
 if __name__ == "__main__":

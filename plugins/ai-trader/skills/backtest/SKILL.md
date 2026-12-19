@@ -1,11 +1,11 @@
 ---
 name: backtest
-description: Backtest any AI Trader strategy (the active one, a ready-made one, the user's own, or a setup draft) on years of free NSE data, with the period and starting capital the user picks. Opens a full HTML report (equity vs the strategy's benchmark index, drawdown, performance metrics, trade analysis, every trade) and shows a summary in chat. Use when the user says "backtest", runs /backtest, or asks how a strategy would have done in the past or before trading it with real money.
+description: Backtest any AI Trader strategy (one on the bot, a ready-made one, the user's own, or a setup draft) on years of free NSE data, with the period and starting capital the user picks. Opens a full HTML report (equity vs the strategy's benchmark index, drawdown, performance metrics, trade analysis, every trade) and shows a summary in chat. Use when the user says "backtest", runs /backtest, or asks how a strategy would have done in the past or before trading it with real money.
 ---
 
 # Backtest
 
-Replays a strategy over past NSE data **exactly like the live bot trades it**: the same `strategy.py` logic, settings and risk rules, signals at the close, LIMIT buys the next morning, stops and targets like orders waiting at the broker (GTT), delivery costs (the active broker's brokerage and DP charge; Zerodha's by default). The engine lives in the scanner skill.
+Replays a strategy over past NSE data **exactly like the live bot trades it**: the same `strategy.py` logic, settings and risk rules, signals at the close, LIMIT buys the next morning, stops and targets like orders waiting at the broker (GTT), delivery costs (the brokerage and DP charge of the strategy's own broker, or the broker picked in its setup; Zerodha's by default). The engine lives in the scanner skill.
 
 Scripts: `SCAN` = `<this skill's base directory>/../scanner/scripts/scan.py`, `STRAT` = `<base>/../strategies/scripts/strategy.py`. Both print JSON.
 
@@ -20,7 +20,7 @@ Scripts: `SCAN` = `<this skill's base directory>/../scanner/scripts/scan.py`, `S
 
 ### Step 1 · Which strategy?
 `python3 STRAT list`. Ask with one pop-up, in this order:
-- the **active** strategy (label "<name> (active)");
+- the strategies on the bot (`on_bot`; label "<name> (on the bot, <mode>)");
 - any other strategy the user set up (`set_up_by_you`);
 - ready-made strategies they haven't set up, described as "uses its suggested risk settings";
 - a setup in progress (`draft_in_progress`) as "<name> (setup in progress)".
@@ -30,7 +30,7 @@ If the backtest fails with "no risk settings to test with", the strategy has no 
 
 ### Step 2 · Period and capital (one pop-up, 2 questions)
 - **Period**: "Last 10 years" (from 2016-01-01, first) / "Last 5 years" / "Last 3 years". Custom dates via "Other": earliest start 2014-01-01, at least 6 months long.
-- **Starting capital**: their bot capital from `~/ai-trader/config.json` (first, e.g. "₹1,00,000 (your bot capital)") / "₹1,00,000" / "₹5,00,000". Leave out duplicates.
+- **Starting capital**: the strategy's money on the bot (`STRAT list` → `amount`, first, e.g. "₹60,000 (this strategy's money)"; a draft's amount from its setup) / "₹1,00,000" / "₹5,00,000". Leave out duplicates. Each strategy is backtested on its own; testing several together is not supported yet.
 
 ### Step 3 · Data check
 `python3 SCAN data-plan --strategy <ref> --from <start> [--to <end>]` (it adds the warm-up months the indicators need).

@@ -1,28 +1,28 @@
 ---
 name: brokers
-description: Connect, show or switch the AI Trader's broker - Zerodha is ready-made (Kite MCP bundled, tested); Dhan is ready-made too (MCP bundled, the user signs in, read-only checks, confirm); FYERS's MCP is bundled; Groww is added as a claude.ai connector; Upstox or any other broker with an official MCP is added for the user; then its tools are matched and tested read-only, charges asked, review, confirm); brokers without an MCP, or with a read-only one, use Manual mode (the bot lists the orders, the user places them). Use when the user wants another broker, asks which brokers work, or trading-setup reaches the broker step.
+description: Connect, show or switch the AI Trader's brokers (each strategy can trade through its own) - Zerodha is ready-made (Kite MCP bundled, tested); Dhan is ready-made too (MCP bundled, the user signs in, read-only checks, confirm); FYERS's MCP is bundled; Groww is added as a claude.ai connector; Upstox or any other broker with an official MCP is added for the user; then its tools are matched and tested read-only, charges asked, review, confirm); brokers without an MCP, or with a read-only one, use Manual mode (the bot lists the orders, the user places them). Use when the user wants another broker, asks which brokers work, or trading-setup reaches the broker step.
 ---
 
 # Brokers
 
 `BROKER` = `python3 <this skill's base directory>/scripts/broker.py`. Every command prints JSON.
 
-The bot trades through one broker at a time (`~/ai-trader/config.json` → `broker`, default `zerodha`). A **broker profile** records five things:
+**Each strategy trades through its own broker** (`config.json` → `strategies[].broker`; several strategies may share one), so the user can connect several brokers. The **default broker** (`config.json` → `broker`, default `zerodha`) is only the one suggested for new strategies. A **broker profile** records five things:
 - which MCP server to use;
 - which of its tools does each job;
 - how stops are kept (`protection`);
 - whether the MCP places orders or the user does (`execution`: `mcp` or `manual`);
 - the broker's charges.
 
-The other skills read it with `BROKER capability`.
+The other skills read it with `BROKER capability --id <broker>`.
 
 **Safety while connecting:**
 - Never call a tool that places, changes or cancels an order or a GTT. Only the read-only checks.
 - An access token is a secret. Don't print it back, don't write it into any file in `~/ai-trader`, and prefer the broker's sign-in route.
-- A newly connected broker that the plugin's author hasn't tested starts in PAPER. Its first LIVE order is shown to the user before it's placed.
+- On a broker that the plugin's author hasn't tested, its first LIVE order is shown to the user before it's placed.
 
 ## Show
-`BROKER list` lists the profiles and the active one. `BROKER capability` shows the active broker, its protection level (`protection_words`) and any `problems`. Explain it in plain words.
+`BROKER list` lists the profiles, the default one and which strategies use each (`used_by`). `BROKER capability --id <broker>` shows one broker, its protection level (`protection_words`), the strategies on it and any `problems`. Explain it in plain words.
 
 ## Connect or switch: the flow
 Keep the user's effort to clicks: one question at a time, with AskUserQuestion.
@@ -32,7 +32,7 @@ Run `BROKER catalog`. Ask: **Zerodha** (ready-made) · **Another broker with an 
 - For the second option, ask a follow-up listing the catalog brokers (Dhan, FYERS, Groww, Upstox). Show each one's `can_trade`, `prerequisites` and "not tested by the author yet". Upstox's MCP is read-only, so it runs in Manual mode with live data from the MCP.
 - A broker that isn't listed but has an MCP: ask for its MCP URL, then run `BROKER draft --id <short name> --url <url> --transport http|sse --name "<Broker>"`.
 
-**Zerodha:** run `BROKER use --id zerodha`. That's all; the Kite MCP comes with the plugin.
+**Zerodha:** run `BROKER use --id zerodha` (it becomes the default broker). That's all; the Kite MCP comes with the plugin.
 
 **Ready-made but untested (Dhan; `catalog` shows `ready_made: true`):** the profile and notes file are already written, so the flow is short. `BROKER draft --id dhan` (step 2) → sign in (step 3) → **check the tool list instead of matching**: load the server's tools (ToolSearch `+dhan`) and confirm that every tool named in the draft's `tools` exists and that its inputs still look like the notes file. If one is missing or changed, fall back to step 4 for that slot and fix the notes. Then step 5 (read-only checks), step 7 (show the pre-filled charges and ask "still right?"), and step 9. Skip steps 4, 6 and 8.
 
@@ -110,7 +110,8 @@ Write only what the schemas and docs show.
 1. `BROKER check --id <id>`: fix every `error`.
 2. `BROKER review --id <id>`: show `settings`, `tools` and `read_only_checks` as tables, plus every `warning`.
 3. Ask: **Confirm** · **Change something**.
-4. On Confirm: `BROKER confirm --id <id>`. It saves the profile and makes it the active broker. It refuses to switch while the bot has open positions at the old broker, because their stops live there; say so. A switch from LIVE puts the bot in PAPER if the new broker is untested (`mode_changed`).
+4. On Confirm: `BROKER confirm --id <id>`. It saves the profile and makes it the default broker for new strategies (`--no-use`: keep the current default). **Strategies already on the bot keep their broker.**
+5. Ask which strategies should trade through it now (multiSelect, from `STRAT bot`, plus "None for now"). For each pick: `python3 <base>/../strategies/scripts/strategy.py set-broker --id <id> --broker <new>`. It refuses while that strategy still has open LIVE positions at its old broker (their stop orders are there): say so, and suggest moving it once they've closed (pausing it meanwhile stops new buys). For a LIVE strategy, remind the user to move its money into the new broker account (`note`).
 
 Then tell the user what changes day to day:
 - the login (link, OAuth in `/mcp`, or none);
@@ -118,8 +119,8 @@ Then tell the user what changes day to day:
 - in Manual mode, that every order shows up as a list to place in their app.
 
 ## Not supported
-- Several brokers at once.
+- Two accounts at the same broker (an MCP connects one account at a time).
 - Exchanges other than NSE, and products other than delivery.
 - Order types beyond a LIMIT buy, MARKET sell and the stop orders above.
 
-Backtests still use NSE data and the active broker's charges.
+Backtests still use NSE data, with the charges of the strategy's broker.

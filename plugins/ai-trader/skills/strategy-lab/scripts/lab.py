@@ -410,8 +410,13 @@ def cmd_rollback_check(a):
     st = strat(a.strategy)
     v = st.version
     bt = jload(configs_dir(st.id) / f"{v}.json", {}).get("backtest_max_drawdown_pct")
-    daily = rows(HOME / "journal" / "daily.csv")
-    vd = [float(r["equity"]) for r in daily if r.get("version") == v and (r.get("strategy") or engine.LEGACY_ID) == st.id]
+    # the strategy's own book (its money in its current mode), growth-based so added money isn't a gain
+    import books
+    c = books.cfg()
+    mode = books.mode_of(st.id, c)
+    hist = [r for r in rows(books.DAILY_BOOKS) if r.get("strategy") == st.id and r.get("mode", "").upper() == mode]
+    pf = books.perf([(r["date"], float(r["equity"])) for r in hist], books.funding_events(st.id, mode, c))
+    vd = [x["growth"] for x, r in zip(pf, hist) if r.get("version") == v]
     if not vd or bt is None:
         out({"strategy": st.id, "version": v, "check": "skipped",
              "why": "no backtest drawdown recorded for this version or no live data"})
