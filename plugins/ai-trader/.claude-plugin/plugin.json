@@ -1,7 +1,7 @@
 {
   "name": "ai-trader",
-  "version": "4.1.0",
-  "description": "An AI trading system for Claude Code: describe any technical strategy in plain words (or pick a ready-made one), set the risk rules you choose, backtest it on 10+ years of NSE data with a full report, and let it trade through your broker with broker-side stop-losses, a journal, weekly review and self-improvement you approve. Any broker: Zerodha ready-made; Dhan ready-made too; FYERS bundled (sign in once); Groww and Upstox connected for you; any other broker in Manual mode. Starts in PAPER mode.",
+  "version": "6.0.0",
+  "description": "An AI trading system for Claude Code: describe any technical strategy in plain words (or pick a ready-made one), set the risk rules you choose, backtest it on 10+ years of NSE data with a full report, run several strategies at once (each with its own money, PAPER/LIVE mode and broker), and let them trade through your broker with broker-side stop-losses, a journal, a dashboard, weekly review and self-improvement you approve. Any broker: Zerodha ready-made; Dhan ready-made too; FYERS bundled (sign in once); Groww and Upstox connected for you; any other broker in Manual mode. Each strategy runs in PAPER or LIVE, your choice.",
   "author": {
     "name": "Karan Rohra"
   },
@@ -21,7 +21,9 @@
     "groww",
     "upstox",
     "mcp",
-    "any-broker"
+    "any-broker",
+    "multi-strategy",
+    "dashboard"
   ],
   "license": "MIT"
 }
