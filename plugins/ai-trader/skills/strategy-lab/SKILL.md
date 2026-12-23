@@ -5,9 +5,9 @@ description: Monthly self-improvement for the AI Trader - per strategy, studies 
 
 # Strategy Lab (self-improvement)
 
-**Golden rule: you only *suggest*.** Every change goes into the queue (`lab.py propose`) and is applied only when the user picks **Apply** at the start of a `trading-day` run. `lab.py bounds` lists what the active strategy lets you tune and the ranges. Risk settings belong to the user: you may *suggest* a new answer (`--type risk`) with backtest evidence; it changes nothing until they apply it.
+**Golden rule: you only *suggest*.** Every change goes into the queue (`lab.py propose`) and is applied only when the user picks **Apply** at the start of a `trading-day` run. `lab.py bounds --strategy <id>` lists what a strategy lets you tune and the ranges. Risk settings belong to the user: you may *suggest* a new answer (`--type risk`) with backtest evidence; it changes nothing until they apply it.
 
-Scripts: `LAB` = `scripts/lab.py`, `SCAN` = `<base>/../scanner/scripts/scan.py`. Everything works on the active strategy by default; add `--strategy <id>` for another one that still has open positions.
+Scripts: `LAB` = `scripts/lab.py`, `SCAN` = `<base>/../scanner/scripts/scan.py`. Everything works on one strategy at a time (`--strategy <id>`; default: the first on the bot). **Run the monthly steps for every strategy on the bot** (`STRAT bot`), and for any that still has open positions; each has its own shadow book rows, journal trades and queue items. At most one parameter proposal per strategy per month, and one forward trial at a time.
 
 ## Why it's careful
 The bot makes only ~20 real trades a year. Tuning on so few is curve-fitting. So learning uses:
