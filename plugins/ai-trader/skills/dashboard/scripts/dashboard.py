@@ -102,6 +102,28 @@ def _risk_lines(st, amount, bid=None):
         return [], []
 
 
+def _kept_words(p, prof):
+    """How this position's stop / target are really kept: from its own stop, target and broker order id, not only
+    the broker's protection level (a strategy without a stop has no stop order, whatever the broker supports)."""
+    prof = prof or {}
+    stop, target, order = p.get("stop") is not None, p.get("target") is not None, bool(p.get("gtt_id"))
+    prot = p.get("protection") or prof.get("protection")
+    if not stop and not target:
+        return "no stop or target"
+    what = "stop + target" if stop and target else "stop" if stop else "target"
+    if prot == "bot_watch" or (prot == "day_sl" and not stop):
+        return f"bot checks the {what} each run"
+    tail = "; bot checks the target" if stop and target and prot != "two_leg" else ""
+    if prot == "day_sl":
+        return "day stop-loss order" + tail
+    held = what if prot == "two_leg" else "stop" if stop else "target"  # what the broker's order holds
+    if order:
+        return held + " at broker" + tail
+    if prof.get("execution") == "manual":
+        return f"you place the {held} order" + tail
+    return f"no {held} order recorded at broker" + tail
+
+
 def collect():
     c = books.cfg()
     books.ensure_history(c)
@@ -182,8 +204,7 @@ def collect():
                           "pnl": round((px - p["entry_price"]) * p["qty"], 2),
                           "pnl_pct": round((px / p["entry_price"] - 1) * 100, 2),
                           "stop": p.get("stop"), "initial_stop": p.get("initial_stop"), "target": p.get("target"),
-                          "protection": p.get("protection") or (engine.broker_profile(pb) or {}).get("protection"),
-                          "gtt": bool(p.get("gtt_id")),
+                          "kept": _kept_words(p, engine.broker_profile(pb)),
                           "days": (dt.date.today() - dt.date.fromisoformat(p["entry_date"])).days})
 
     tcols = ("trade_id", "status", "symbol", "strategy", "mode", "broker", "entry_date", "qty", "entry_price", "initial_stop",
@@ -319,7 +340,6 @@ const cls=v=>v>0?"pos":v<0?"neg":"";
 const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const PAL=["#2f6fed","#e07b39","#13a07a","#a35ad8","#d4456b","#3aa7c9","#8a8f1f","#6b6f80"];
-const PROT={two_leg:"stop + target at broker",single:"stop at broker",day_sl:"day stop-loss order",bot_watch:"bot checks each run"};
 const SNAME={};D.strategies.forEach(s=>SNAME[s.id]=s.name);
 const scol={};[...new Set(D.strategies.map(s=>s.id))].forEach((id,i)=>scol[id]=PAL[i%PAL.length]);
 function el(t,a,p){const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(p)p.appendChild(e);return e}
@@ -408,7 +428,7 @@ function range(p){if(p.stop==null||p.target==null)return p.stop!=null?`stop ${nu
 function drawPositions(){const P=D.positions;$("#pcount").textContent=P.length+" open";
  $("#ptable").innerHTML=P.length?`<table><tr><th>Strategy</th><th>Mode</th><th>Stock</th><th class="num">Qty</th><th class="num">Bought</th><th class="num">Now</th><th class="num">P&amp;L</th><th>Stop → target</th><th class="num">Days</th><th>Broker · stop kept</th></tr>`+
  P.map(p=>`<tr><td><span style="color:${scol[p.strategy]||"inherit"}">●</span> ${esc(SNAME[p.strategy]||p.strategy)}</td><td>${badge(p.mode)}</td><td><b>${esc(p.symbol)}</b></td><td class="num">${p.qty}</td><td class="num">${num(p.entry)}<div class="mini">${esc(p.entry_date)}</div></td><td class="num">${num(p.last)}</td>
- <td class="num ${cls(p.pnl)}">${inr(p.pnl)}<div class="mini">${pct(p.pnl_pct)}</div></td><td style="padding-bottom:18px">${range(p)}</td><td class="num">${p.days}</td><td class="mini">${esc(p.broker)} · ${p.mode==="PAPER"?"simulated":esc(PROT[p.protection]||p.protection||"")}</td></tr>`).join("")+"</table>":"<p class='note'>No open positions.</p>"}
+ <td class="num ${cls(p.pnl)}">${inr(p.pnl)}<div class="mini">${pct(p.pnl_pct)}</div></td><td style="padding-bottom:18px">${range(p)}</td><td class="num">${p.days}</td><td class="mini">${esc(p.broker)} · ${p.mode==="PAPER"?"simulated":esc(p.kept)}</td></tr>`).join("")+"</table>":"<p class='note'>No open positions.</p>"}
 
 /* ---------- trades ---------- */
 function opts(sel,first,vals){sel.innerHTML=`<option value="">${first}</option>`+vals.map(v=>`<option value="${esc(v)}">${esc(SNAME[v]||v)}</option>`).join("")}
