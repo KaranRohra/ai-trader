@@ -141,6 +141,12 @@ Every trading day around **9:20–10:30 AM IST**:
 ```
 Log in to your broker when asked (Zerodha: one link click a day; OAuth brokers: `/mcp` → Authenticate when the session expires). Everything else runs on its own. With GTT/OCO stops your computer doesn't need to stay on after the run. In Manual mode, place the orders the bot lists.
 
+**Broker sign-in page shows an error** (`invalid_client`, "App could not be verified", `invalid client_id or redirect_uri`)? The broker no longer recognises the registration Claude Code saved earlier. Clear it and sign in again, with the server's name from `/mcp` (`kite`, `dhan` or `fyers` at the end):
+```
+! claude mcp logout plugin:ai-trader:dhan
+! claude mcp login plugin:ai-trader:dhan
+```
+
 Other skills:
 - `brokers`: see or connect brokers (each strategy can use a different one).
 - `strategies`: add, create, change, pause or remove strategies; their money, mode, broker and risk rules; the account-wide limits.

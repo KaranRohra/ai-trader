@@ -43,6 +43,7 @@ Run scripts with `python3` (on Windows: `python` or `py`). Every script prints J
 Log in to **every broker in `status` → `brokers` with `login_needed` true** (it has LIVE strategies or LIVE positions), one after the other. `python3 BROKER capability --id <broker>` gives its MCP server (`mcp_server`), `login` and `execution`. Use that server's tools; for Zerodha they may also appear as a Zerodha Kite connector, so use whichever is available.
 - **`login.tool` is set** (Zerodha: `login`): call it, show the link as a clickable markdown link, and wait for the user to say they're done. Then call `login.check_tool` (or `tools.profile`) and confirm the user name.
 - **No login tool** (OAuth brokers such as Dhan or Upstox): call `tools.profile` (or `tools.holdings`). If it says it isn't authenticated, tell the user: "run `/mcp`, pick <mcp_server>, Authenticate, then say done", and wait.
+- **The sign-in page shows an error** (e.g. `invalid_client`, "App could not be verified"): the saved registration is out of date. Follow `brokers` → "Sign-in page shows an error", then continue.
 - **Manual mode with no MCP tools:** skip this step.
 
 If a broker's MCP is unavailable or its login fails:

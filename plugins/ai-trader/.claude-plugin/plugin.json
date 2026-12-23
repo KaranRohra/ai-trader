@@ -1,6 +1,6 @@
 {
   "name": "ai-trader",
-  "version": "6.0.0",
+  "version": "6.0.1",
   "description": "An AI trading system for Claude Code: describe any technical strategy in plain words (or pick a ready-made one), set the risk rules you choose, backtest it on 10+ years of NSE data with a full report, run several strategies at once (each with its own money, PAPER/LIVE mode and broker), and let them trade through your broker with broker-side stop-losses, a journal, a dashboard, weekly review and self-improvement you approve. Any broker: Zerodha ready-made; Dhan ready-made too; FYERS bundled (sign in once); Groww and Upstox connected for you; any other broker in Manual mode. Each strategy runs in PAPER or LIVE, your choice.",
   "author": {
     "name": "Karan Rohra"
