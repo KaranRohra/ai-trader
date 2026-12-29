@@ -130,12 +130,11 @@ Claude Code registers itself with a broker's MCP at the first sign-in and reuses
 | FYERS | `invalid client_id or redirect_uri` |
 | Others | usually `invalid_client`, or an unknown client / app |
 
-Fix: clear the saved sign-in, so that the next one registers again. Give the user these two commands to run one at a time, with the server's name exactly as `/mcp` shows it (`plugin:ai-trader:<server>` for the bundled ones: `kite`, `dhan`, `fyers`):
+Fix: clear the saved sign-in, so that the next one registers again. Give the user this command to run, with the server's name exactly as `/mcp` shows it (`plugin:ai-trader:<server>` for the bundled ones: `kite`, `dhan`, `fyers`):
 ```
 ! claude mcp logout <name in /mcp>
-! claude mcp login <name in /mcp>
 ```
-After signing in in the browser, they reconnect the server in `/mcp` (or restart Claude Code if it still shows as not signed in).
+Then they open `/mcp`, pick the server and **Authenticate**. If the same error comes back, restart Claude Code and Authenticate again. Don't suggest `! claude mcp login`: it needs an interactive terminal, so it fails inside Claude Code (it's for a normal terminal window, without the `!`).
 
 - A claude.ai connector (Groww, or any broker added there) keeps its sign-in on claude.ai, so these commands don't apply: disconnect it in claude.ai → Settings → Connectors and connect it again.
 - Opening the MCP URL itself in a browser always shows an "authentication required" / 401 error. That's normal, not this problem.

@@ -7,10 +7,9 @@ Call `login` and show the link it returns as a clickable markdown link. Wait for
 
 **No `login` tool, or `/mcp` shows the server as not signed in:** the Kite MCP asks for a sign-in before it shows its tools. Ask the user to open `/mcp`, pick `plugin:ai-trader:kite` and **Authenticate**, then carry on with the check above.
 
-**The browser shows "App could not be verified":** Kite doesn't recognise the client ID Claude Code saved at an earlier sign-in. Ask the user to run these one at a time, sign in, then reconnect the server in `/mcp`:
+**The browser shows "App could not be verified":** Kite doesn't recognise the client ID Claude Code saved at an earlier sign-in. Ask the user to run this, then open `/mcp`, pick the server and **Authenticate**:
 ```
 ! claude mcp logout plugin:ai-trader:kite
-! claude mcp login plugin:ai-trader:kite
 ```
 
 ## Prices and ticks

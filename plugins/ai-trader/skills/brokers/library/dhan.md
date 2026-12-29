@@ -10,10 +10,9 @@ Every Dhan tool takes `action` (a word) and `payload` (a **JSON string**, e.g. `
 ## Login (every run)
 Sign-in is OAuth through `/mcp` → `plugin:ai-trader:dhan` → **Authenticate**. Check it with `portfolio_agent_tool` action `funds`. If a call (other than a quote) says unauthorized or the session expired, ask the user to Authenticate again in `/mcp`. The server also has a `login` tool that returns a browser link (show it as a clickable markdown link) and `complete_login` with the `tokenId` from the callback URL, as a fallback. There is no profile tool: the funds reply is the connection check.
 
-**The browser shows `{"error":"invalid_client"}` instead of Dhan's login:** Dhan no longer recognises the client ID Claude Code saved at an earlier sign-in (seen 2026-12-23). The URL is right, and trying Authenticate again gives the same error. Ask the user to run these one at a time, sign in, then reconnect the server in `/mcp`:
+**The browser shows `{"error":"invalid_client"}` instead of Dhan's login:** Dhan no longer recognises the client ID Claude Code saved at an earlier sign-in (seen 2026-12-23). The URL is right, and trying Authenticate again gives the same error. Ask the user to run this, then open `/mcp`, pick the server and **Authenticate**:
 ```
 ! claude mcp logout plugin:ai-trader:dhan
-! claude mcp login plugin:ai-trader:dhan
 ```
 If they use the claude.ai Dhan connector instead, they disconnect and connect it again in claude.ai → Settings → Connectors.
 
