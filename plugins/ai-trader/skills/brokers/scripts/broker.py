@@ -8,22 +8,27 @@ placed by the MCP or by the user (Manual mode), and the broker's charges.
   Ready-made:  skills/brokers/library/<id>.json (+ <id>.md: exact tool use)        - Zerodha (tested), Dhan
   Catalog:     skills/brokers/catalog.json - every Indian broker with an official MCP (URL, login, what it can do)
   Yours:       ~/ai-trader/brokers/<id>.json (+ <id>.md), drafts in ~/ai-trader/brokers/drafts/
-  Active:      ~/ai-trader/config.json -> "broker" (missing = zerodha)
+  Default:     ~/ai-trader/config.json -> "broker" (missing = zerodha): suggested for new strategies.
+               Each strategy trades through its own broker: config.json -> strategies[].broker
 
 Commands
   catalog                                   brokers with an official MCP + Manual mode
   connect-cmd --id X [--alt]                the exact `claude mcp add` command for a catalog broker
-  list                                      ready-made and connected profiles, and the active one
+  list                                      ready-made and connected profiles, the default one, and which
+                                            strategies use each
   draft --id X [--manual] [--name N] [--url U] [--transport http|sse] [--server S]
                                             start (or resume) a profile draft, seeded from the catalog
   set --id X --json '{...}'                 merge fields into the draft (tools, protection, charges, checks, ...)
   check --id X                              what's missing or wrong; the review needs a clean check
   review --id X                             the review screen (lines to show the user)
-  confirm --id X [--no-use]                 save the reviewed draft and make it the active broker
-  use --id X                                switch the active broker (only with no open bot positions)
+  confirm --id X [--no-use]                 save the reviewed draft and make it the default broker (for new
+                                            strategies; a strategy on the bot changes broker with strategy.py
+                                            set-broker)
+  use --id X                                make it the default broker (strategies on the bot keep theirs)
   show [--id X]                             one profile in full, with its check
-  capability                                the active broker for the other skills: tools, protection, login, notes
-  first-order-done                          record that the first LIVE order on an untested broker went through
+  capability [--id X]                       one broker (default: the default broker) for the other skills: tools,
+                                            protection, login, notes, the strategies that use it
+  first-order-done [--id X]                 record that the first LIVE order on an untested broker went through
 """
 import argparse
 import datetime as dt
@@ -34,6 +39,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scanner" / "scripts"))
 import engine  # noqa: E402
+import books  # noqa: E402
 
 HOME = engine.HOME
 LIB = engine.BROKER_LIBRARY
@@ -282,9 +288,11 @@ def cmd_list(a):
             k = "ready-made (connect to use)" if kind == "ready-made" and not d.get("confirmed") else kind
             profiles.append({"id": d["id"], "name": d.get("name"), "kind": k, "execution": d.get("execution"),
                              "protection": d.get("protection"), "tested": d.get("tested", False),
-                             "confirmed": d.get("confirmed"), "active": d["id"] == act})
+                             "confirmed": d.get("confirmed"), "active": d["id"] == act, "default": d["id"] == act,
+                             "used_by": _used_by(d["id"])})
     drafts = sorted(p.stem for p in DRAFTS.glob("*.json")) if DRAFTS.exists() else []
-    out({"active": act, "profiles": profiles, "drafts": drafts})
+    out({"active": act, "default": act, "profiles": profiles, "drafts": drafts,
+         "note": "each strategy trades through its own broker (used_by); the default is suggested for new ones"})
 
 
 def cmd_draft(a):
@@ -377,21 +385,20 @@ def cmd_review(a):
          "warnings": warn, "next": "show this to the user; on Confirm run: broker.py confirm --id " + a.id})
 
 
-def _switch_blocked(new_id):
-    held = [p["symbol"] for p in open_positions() if position_broker(p) != new_id]
-    return held
+def _used_by(bid, c=None):
+    c = c if c is not None else config()
+    return [e["id"] for e in books.entries(c)
+            if (e.get("broker") or engine.default_broker_id(c)) == bid] if c else []
 
 
 def _activate(d, c):
-    """Make d the active broker. An untested broker starts in PAPER."""
-    res = {}
+    """Make d the default broker (suggested for new strategies). Strategies already on the bot keep theirs."""
     c["broker"] = d["id"]
-    if c.get("mode") == "LIVE" and not d.get("tested") and not d.get("first_live_order"):
-        c["mode"] = "PAPER"
-        res["mode_changed"] = "LIVE -> PAPER: a newly connected, untested broker starts in PAPER. " \
-                              "Switch to LIVE with the trading-setup skill when you're ready."
     engine.write_json(engine.CONFIG, c)
-    return res
+    others = [e["id"] for e in books.entries(c) if e.get("broker") and e["broker"] != d["id"]]
+    return {"default": True,
+            "note": (f"{', '.join(others)} still trade through their own broker; to move one here: strategies skill "
+                     f"(set-broker --id <id> --broker {d['id']})") if others else None}
 
 
 def cmd_confirm(a):
@@ -418,13 +425,7 @@ def cmd_confirm(a):
             res["active"] = False
             res["note"] = "not set up yet: journal.py init --broker " + a.id
         else:
-            held = _switch_blocked(a.id)
-            if held:
-                res["active"] = False
-                res["note"] = f"saved, but not made active: the bot still has open positions at " \
-                              f"{engine.active_broker_id()} ({', '.join(held)}). Switch when they're closed."
-            else:
-                res.update(_activate(d, c), active=True)
+            res.update(_activate(d, c), active=True)
     out(res)
 
 
@@ -436,11 +437,7 @@ def cmd_use(a):
     c = config()
     if not c:
         fail("not set up yet: run the trading-setup skill")
-    held = _switch_blocked(a.id)
-    if held:
-        fail(f"the bot has open positions at {engine.active_broker_id()} ({', '.join(held)}); their stops and "
-             "orders live there. Close them (or let them exit) before switching brokers.")
-    out(dict({"status": "active", "broker": a.id, "name": d.get("name")}, **_activate(d, c)))
+    out(dict({"status": "default", "broker": a.id, "name": d.get("name")}, **_activate(d, c)))
 
 
 def _summary(d):
@@ -468,7 +465,7 @@ def cmd_show(a):
 
 
 def cmd_capability(a):
-    bid = engine.active_broker_id()
+    bid = a.id or engine.active_broker_id()
     d = engine.broker_profile(bid)
     if not d:
         out({"broker": bid, "ok": False, "block_reason": "broker_not_confirmed",
@@ -476,11 +473,12 @@ def cmd_capability(a):
         return
     s = _summary(d)
     s["ok"] = not s["problems"] and bool(d.get("confirmed"))
+    s["used_by"] = _used_by(bid)
     out(s)
 
 
 def cmd_first_order_done(a):
-    bid = engine.active_broker_id()
+    bid = a.id or engine.active_broker_id()
     path = USER / f"{bid}.json"
     d = engine.read_json(path)
     if not d:
@@ -516,8 +514,8 @@ def main():
     p.add_argument("--no-use", action="store_true")
     sub.add_parser("use").add_argument("--id", required=True)
     sub.add_parser("show").add_argument("--id")
-    sub.add_parser("capability")
-    sub.add_parser("first-order-done")
+    sub.add_parser("capability").add_argument("--id", help="a broker id (default: the default broker)")
+    sub.add_parser("first-order-done").add_argument("--id", help="the broker id (default: the default broker)")
     a = ap.parse_args()
     {"catalog": cmd_catalog, "connect-cmd": cmd_connect_cmd, "list": cmd_list, "draft": cmd_draft, "set": cmd_set,
      "check": cmd_check, "review": cmd_review, "confirm": cmd_confirm, "use": cmd_use, "show": cmd_show,

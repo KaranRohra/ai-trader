@@ -7,6 +7,7 @@ No broker login, no API key. Everything is cached in ~/ai-trader/data.
 Commands
   update                 download any missing days (first run: ~15 months, then 1 file/day)
   scan                   today's market filter, entry signals, and exit/stop updates for open positions (JSON)
+  scan-all               every strategy on the bot in priority order (each sized on its own money, LIVE duplicates marked)
   outcomes               fill forward returns (+5/+10/+20/+60 sessions) into the shadow book
   backtest               replay a strategy over history + HTML report (see backtest --help)
   data-plan              what a backtest still needs to download (days, MB, minutes)
@@ -609,22 +610,129 @@ def regime_at(st, index, k):
 # ---------------------------------------------------------------- scan
 
 
+def _panel_for(sts, args):
+    end = dt.date.fromisoformat(args.date) if args.date else None
+    days_back = max([470] + [int(st.history * 1.5) + 60 for st in sts])
+    panel = Panel(start=(end or dt.date.today()) - dt.timedelta(days=days_back), end=end)
+    if not panel.dates:
+        sys.exit("no cached data - run `scan.py update`")
+    return panel
+
+
 def cmd_scan(args):
     st = engine.load(args.strategy)
     if not args.no_update:
         update(quiet=True)
-    end = dt.date.fromisoformat(args.date) if args.date else None
-    days_back = max(470, int(st.history * 1.5) + 60)
-    panel = Panel(start=(end or dt.date.today()) - dt.timedelta(days=days_back), end=end)
-    if not panel.dates:
-        sys.exit("no cached data - run `scan.py update`")
+    panel = _panel_for([st], args)
+    index = IndexData(panel.index)
+    pos_file = Path(args.positions) if args.positions else HOME / "positions.json"
+    positions = engine.read_json(pos_file, {}).get("positions", []) if pos_file.exists() else []
+    # each strategy manages only its own positions (the others are in their own scans)
+    positions = [p for p in positions if (p.get("strategy") or engine.LEGACY_ID) == st.id]
+    out = scan_strategy(st, panel, index, args.equity, positions, {}, shadow=not args.no_shadow)
+    runs = HOME / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    path = runs / f"scan_{out['as_of']}_{st.id}_{st.version}.json"
+    path.write_text(json.dumps(out, indent=1))
+    out["saved_to"] = str(path)
+    print(json.dumps(out, indent=1))
+
+
+def cmd_scan_all(args):
+    """Every strategy on the bot in priority order, on one data panel. Each strategy is sized on its own book
+    (its money in its mode) and manages its own positions. A LIVE strategy's signal for a stock that a LIVE
+    position at the same broker already holds moves to signals_already_held (one LIVE strategy per stock at each
+    broker; at different brokers they may both hold it); PAPER books may overlap."""
+    import books as bk
+    c = bk.cfg()
+    ents = bk.entries(c)
+    pos_all = bk.positions()
+    # strategies with open positions that aren't on the list any more (removed / moved) are still managed
+    extra = [sid for sid in dict.fromkeys(bk.pos_sid(p) for p in pos_all) if sid not in [e["id"] for e in ents]]
+    if not ents and not extra:
+        sys.exit("no strategies on the bot yet - add one with the strategies skill")
+    loaded = []
+    for e in ents + [{"id": sid, "mode": None, "status": "removed"} for sid in extra]:
+        try:
+            loaded.append((e, engine.load(e["id"])))
+        except engine.StrategyError as err:
+            loaded.append((e, err))
+    if not args.no_update:
+        update(quiet=True)
+    panel = _panel_for([st for _, st in loaded if isinstance(st, engine.Strategy)], args)
+    index = IndexData(panel.index)
+    held = bk.live_held(pos_all, c)
+    cache, parts = {}, []
+    for n, (e, st) in enumerate(loaded, 1):
+        mode = (e.get("mode") or "").upper() or None
+        own = [p for p in pos_all if bk.pos_sid(p) == e["id"]]
+        if not isinstance(st, engine.Strategy):
+            parts.append({"strategy": e["id"], "priority": n, "mode": mode, "status": e.get("status"),
+                          "error": f"can't load this strategy ({st}) - its positions keep their broker stops; check manually",
+                          "signals": [], "positions": [{"symbol": p["symbol"], "strategy": e["id"],
+                                                        "mode": bk.pos_mode(p, c)} for p in own]})
+            continue
+        b = bk.book(e["id"], mode, c) if mode else None
+        trading = e.get("status") == "active"
+        part = scan_strategy(st, panel, index, b["equity"] if b else None, own, cache, shadow=trading and not args.no_shadow)
+        for p in part["positions"]:
+            p["mode"] = bk.pos_mode(next((q for q in own if q["symbol"] == p["symbol"]), {}), c)
+        sb = bk.broker_of(e["id"], c)
+        part.update({"priority": n, "mode": mode, "broker": sb, "status": e.get("status", "active"),
+                     "book": {k: b[k] for k in ("funded", "equity", "cash", "invested", "open_positions")} if b else None})
+        if not trading:  # paused (or removed with positions left): exits only
+            part["signals_paused"] = part["signals"] + part["signals_blocked_by_regime"]
+            part["signals"], part["signals_blocked_by_regime"] = [], []
+            part["new_entries_allowed"] = False
+        mine = {p["symbol"] for p in own if bk.pos_mode(p, c) == mode}
+        already = []
+        for key in ("signals", "signals_blocked_by_regime"):
+            keep = []
+            for sg in part[key]:
+                holder = held.get(sb, {}).get(sg["symbol"]) if mode == "LIVE" else \
+                    (e["id"] if sg["symbol"] in mine else None)
+                if holder:
+                    already.append(dict(sg, held_by=holder, why=f"one LIVE strategy per stock at {sb}"
+                                        if holder != e["id"] else "this strategy already holds it"))
+                else:
+                    keep.append(sg)
+            part[key] = keep
+        part["signals_already_held"] = already
+        cash = b["cash"] if b else None
+        for i, sg in enumerate(part["signals"], 1):
+            sg["priority"] = i
+            if cash is not None and sg.get("qty_est") and sg.get("limit_price"):
+                cap = max(0, int(cash / (sg["limit_price"] * 1.0015)))  # ~charges on top
+                if cap < sg["qty_est"]:
+                    sg["qty_by_rule"], sg["qty_est"] = sg["qty_est"], cap
+                    sg["value_est"] = round(cap * sg["limit_price"], 0)
+                    sg["qty_note"] = f"cut to the cash this strategy has left (₹{cash:,.0f})"
+        parts.append(part)
+    asof = panel.dates[-1].isoformat()
+    out = {"as_of": asof, "data_age_days": (dt.date.today() - panel.dates[-1]).days,
+           "order": [p["strategy"] for p in parts],
+           "note": "entries go strategy by strategy in this order; a stock bought LIVE by one strategy is skipped by "
+                   "the LIVE strategies after it at the same broker (held_by_other_strategy)",
+           "strategies": parts,
+           "positions": [p for part in parts for p in part.get("positions") or []]}
+    runs = HOME / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    path = runs / f"scan_{asof}_all.json"
+    path.write_text(json.dumps(out, indent=1, default=str))
+    out["saved_to"] = str(path)
+    print(json.dumps(out, indent=1, default=str))
+
+
+def scan_strategy(st, panel, index, equity, positions, books, shadow=True):
+    shadow_on = shadow
+    """One strategy on the panel: its signals (sized on `equity`) and its open positions (exits, stops).
+    `books` caches each strategy's per-stock results (a position follows the strategy that opened it)."""
     k = len(panel.dates) - 1
     asof = panel.dates[k]
-    index = IndexData(panel.index)
-    books = {st.id: Book(panel, st, index)}
+    if st.id not in books:
+        books[st.id] = Book(panel, st, index)
     book = books[st.id]
     regime_on = regime_at(st, index, k)
-    equity = args.equity
 
     signals, shadow = [], []
     for key, res in book.res.items():
@@ -672,8 +780,6 @@ def cmd_scan(args):
         if fail != ["no_history"] and len(fail) <= 2:
             shadow.append(dict(f, failed=";".join(fail), passed=not fail, regime_on=regime_on))
     signals.sort(key=lambda x: (-(x["score"] if x["score"] is not None else -1e18), x["symbol"]))
-    pos_file = Path(args.positions) if args.positions else HOME / "positions.json"
-    positions = engine.read_json(pos_file, {}).get("positions", []) if pos_file.exists() else []
     sectors = engine.sector_map() if st.has_hooks else {}
 
     def pos_info(p, s=None, i=None):
@@ -691,24 +797,25 @@ def cmd_scan(args):
         recent = []
         if trades_csv.exists():
             with trades_csv.open() as fh:
-                done = [t for t in csv.DictReader(fh) if t.get("status", "CLOSED") == "CLOSED"]
+                done = [t for t in csv.DictReader(fh) if t.get("status", "CLOSED") == "CLOSED"
+                        and (t.get("strategy") or engine.LEGACY_ID) == st.id]
             for t in done:  # the names the hooks know (journal v2.1 columns -> short names)
                 t.setdefault("pnl", t.get("net_pnl"))
                 t.setdefault("ret_pct", t.get("return_pct"))
                 t.setdefault("r", t.get("r_multiple"))
             recent = done[-50:]
-        book = {"date": asof, "equity": equity, "cash": None,
+        pbook = {"date": asof, "equity": equity, "cash": None,
                 "positions": [pos_info(p) for p in positions], "recent_trades": recent}
         kept = []
         for sg in signals:
             cand = {"symbol": sg["symbol"], "sector": sectors.get(sg["symbol"], ""), "date": asof, "close": sg["close"],
                     "score": sg["score"], "rank": sg["rank"], "stop_pct": sg.get("stop_pct")}
-            why = st.allow(cand, book)
+            why = st.allow(cand, pbook)
             if why:
                 blocked_by_rule.append(dict(sg, blocked_reason=why))
             else:
                 kept.append(sg)
-                book["positions"].append({"symbol": sg["symbol"], "sector": cand["sector"], "pending": True})
+                pbook["positions"].append({"symbol": sg["symbol"], "sector": cand["sector"], "pending": True})
         signals = kept
     for n, sg in enumerate(signals, 1):
         sg["priority"] = n
@@ -812,14 +919,9 @@ def cmd_scan(args):
     if not st.risk_confirmed:
         out["warning"] = ("this strategy's risk settings are not confirmed by the user: do not trade it. "
                           "Run the strategies skill to set them.")
-    if not args.no_shadow:
+    if shadow_on:
         _append_shadow(asof, shadow, st)
-    runs = HOME / "runs"
-    runs.mkdir(parents=True, exist_ok=True)
-    path = runs / f"scan_{asof.isoformat()}_{st.id}_{st.version}.json"
-    path.write_text(json.dumps(out, indent=1))
-    out["saved_to"] = str(path)
-    print(json.dumps(out, indent=1))
+    return out
 
 # ---------------------------------------------------------------- shadow book
 
@@ -907,6 +1009,10 @@ def main():
     s.add_argument("--date", help="scan as of this past date (YYYY-MM-DD) instead of the latest")
     s.add_argument("--no-update", action="store_true", help="skip downloading new days")
     s.add_argument("--no-shadow", action="store_true", help="don't write to the shadow book")
+    sa = sub.add_parser("scan-all", help="every strategy on the bot, in priority order, each sized on its own book")
+    sa.add_argument("--date", help="scan as of this past date (YYYY-MM-DD) instead of the latest")
+    sa.add_argument("--no-update", action="store_true", help="skip downloading new days")
+    sa.add_argument("--no-shadow", action="store_true", help="don't write to the shadow book")
     sub.add_parser("outcomes", help="fill forward returns into the shadow book")
     b = sub.add_parser("backtest", help="replay a strategy over history")
     b.add_argument("--strategy", help="strategy id or .json path (default: the active strategy)")
@@ -940,6 +1046,11 @@ def main():
     elif a.cmd == "scan":
         try:
             cmd_scan(a)
+        except engine.StrategyError as e:
+            sys.exit(f"strategy problem: {e}")
+    elif a.cmd == "scan-all":
+        try:
+            cmd_scan_all(a)
         except engine.StrategyError as e:
             sys.exit(f"strategy problem: {e}")
     elif a.cmd == "outcomes":

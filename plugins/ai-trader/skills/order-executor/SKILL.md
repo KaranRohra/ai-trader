@@ -6,18 +6,18 @@ description: Order procedures for the AI Trader on any broker - LIMIT delivery e
 # Order Executor
 
 ## The broker comes first
-Run `python3 <this skill's base directory>/../brokers/scripts/broker.py capability` once per run. It tells you:
+**Each strategy trades through its own broker** (`JOURNAL status` → `strategies[].broker`), and each position carries the `broker` it was bought at. Every order for a strategy or a position goes to **that** broker, with that broker's tools, protection level and notes. Run `python3 <this skill's base directory>/../brokers/scripts/broker.py capability --id <broker>` once per run for each broker in `status` → `brokers`. It tells you:
 - `tools`: which MCP tool does each job (`quote`, `ltp`, `funds`, `holdings`, `orders`, `order_status`, `place_order`, `cancel_order`, `protect_list`, `protect_place`, `protect_modify`, `protect_cancel`). `null` means the broker's MCP has no such tool.
 - `notes_file`: **read it**. It has that broker's exact tool arguments, tick rules and quirks (Zerodha: `brokers/library/zerodha.md`). The steps below say *what* to do; the notes file says *how*. When this file and the notes differ on an argument, follow the notes.
 - `execution`: `mcp` (the MCP places orders) or `manual` (you list the orders and the user places them; see "Manual mode").
 - `protection`: how the stop and target are kept. `two_leg`, `single`, `day_sl` or `bot_watch`; see "Protection levels".
 - `supports_tag`: whether orders can carry the tag `CLAUDEBOT`.
-- `first_live_order_pending`: true for a newly connected broker that the plugin author hasn't tested. Before the first LIVE order on it, show the user the exact tool call and arguments and get a yes (AskUserQuestion). After it fills correctly, run `broker.py first-order-done`.
+- `first_live_order_pending`: true for a newly connected broker that the plugin author hasn't tested. Before the first LIVE order on it, show the user the exact tool call and arguments and get a yes (AskUserQuestion). After it fills correctly, run `broker.py first-order-done --id <broker>`.
 - `ok: false` or `problems`: don't place LIVE orders. Tell the user to fix the broker profile with the `brokers` skill.
 
 In the steps below, "the `place_order` tool" means the tool named in `tools.place_order`, and so on.
 
-**Mode.** Read `mode` from `~/ai-trader/config.json`. In **PAPER** mode, never place, change or cancel anything at the broker; use quotes only. In **LIVE** mode follow the steps exactly.
+**Mode is per strategy.** Each strategy on the bot is PAPER or LIVE (`JOURNAL status` → `strategies[].mode`), and each open position carries its own `mode`. Use the mode of the strategy that is buying, or of the position you are handling. **PAPER:** never place, change or cancel anything at the broker; use quotes only. **LIVE:** follow the steps exactly. A day can mix both: LIVE orders for one strategy, simulated fills for another. Never let a PAPER position touch a broker order, even when a LIVE position holds the same stock.
 
 **Prices.** Prices must be on NSE's tick grid. The scan already rounds `limit_price` and stops. For a price you compute yourself, round **down** to a multiple of 0.05 (under ₹1,000), 0.10 (₹1,000–5,000), 0.50 (₹5,000–10,000) or 1.00 (above that). If the broker rejects a tick size, round to the next coarser step and retry once.
 
@@ -88,8 +88,8 @@ When the scan says `raise_stop` or `lower_stop` for a position. `lower_stop` onl
 - **`bot_watch` and PAPER:** `journal.py stop ... --reason ...` only.
 
 ## Reconcile (LIVE, start of every run)
-For each position in `positions.json`:
-1. Look it up in the `holdings` tool's result (count settled + T1 qty), and find its protection: in the `protect_list` tool's result by id for a GTT, or in the `orders` tool's result for a day SL order.
+Broker by broker: for each LIVE position in `positions.json` whose `broker` is this broker (`status` → `brokers[].live_positions`):
+1. Look it up in **that broker's** `holdings` tool's result (count settled + T1 qty), and find its protection: in the `protect_list` tool's result by id for a GTT, or in the `orders` tool's result for a day SL order.
 2. **Held, and the protection is active** (or the broker's `protection` is `bot_watch`): OK.
 3. **Not held, or the qty dropped:**
    - A GTT triggered: find the sell in the `orders` tool's result or the order history, or use the triggered leg's price. Then run `journal.py close --reason stop --via gtt_stop`, or `--reason target --via gtt_target` (whichever leg fired), with `--price <actual avg fill> --trigger-price <that leg's trigger> --order-id <sell order id> --time <fill time> --date <fill date>`.
@@ -97,6 +97,8 @@ For each position in `positions.json`:
 4. **Held, but the GTT is missing, cancelled or expired** (some brokers expire GTTs, Zerodha after 1 year): place a new one at the journal's stop (and target, if any) and record it with `journal.py event --symbol X --event gtt_replaced --gtt-id <new id> --note "<why>"` (this also updates the id). Positions the journal shows with no stop and no target never had a GTT; that's expected.
 5. **`day_sl`:** yesterday's SL order has expired. Place today's at the journal's `stop` for every held position (`event --event stop_order_placed --gtt-id <id>`), after the exits in step 6 of trading-day have run.
 6. **A qty mismatch you can't explain:** don't trade that symbol, and tell the user.
+
+Two LIVE strategies at different brokers may hold the same stock: each broker account's holdings are checked only against the bot positions at that broker.
 
 Holdings that aren't in `positions.json` belong to the user. Ignore them completely: never sell them, and never change or delete their GTTs or orders.
 

@@ -1,11 +1,17 @@
 ---
 name: strategies
-description: Choose, set up, create, edit or switch the AI Trader's trading strategy - ready-made strategies (Momentum Breakout, EMA 20/50 Crossover) or the user's own described in plain words (any technical rule) - through a guided chat flow - settings, every risk rule, extra rules, an optional backtest, a review screen and the user's confirmation. Use when the user wants to see strategies, add their own, change rules or risk, or switch what the bot trades.
+description: Choose, set up, create, edit and run several AI Trader strategies at once - ready-made strategies (Momentum Breakout, EMA 20/50 Crossover) or the user's own described in plain words (any technical rule) - each with its own money (₹), PAPER/LIVE mode, broker and risk rules, through a guided chat flow (money, mode and broker, settings, every risk rule, extra rules, an optional backtest, a review screen and the user's confirmation). Also pause, resume, remove, re-order, change money, mode or broker, and the account-wide limits. Use when the user wants to see strategies, add one, add their own, change rules, risk, money, mode or broker, or stop a strategy.
 ---
 
 # Strategies
 
-The bot trades one **active** strategy. A strategy is a folder with two files: `strategy.json` (settings, stop/target, the user's risk answers, the rules in plain words) and `strategy.py` (the buy/sell logic). Ready-made ones are in this skill's `library/`; the user's are in `~/ai-trader/strategies/<id>/`. For a user's own strategy, **you write `strategy.py`** from their words, so **any technical rule** works. Every strategy is set up through the same guided chat flow: the user picks from options or types a value, each answer is checked immediately, and nothing is saved until the user has seen the **review screen** and picked **Start**. Users never edit files or type commands.
+The bot can run **several strategies at once**. Each strategy on the bot has:
+- **its own money** in ₹ (the user picks the amount). It sizes its trades, counts its positions and checks its own weekly loss limit and drawdown halt on this money only, so one strategy can never spend another's money. The account is the sum of the strategies' money;
+- **its own mode**, PAPER (simulated orders) or LIVE (real orders). A new strategy can run on paper while another trades real money;
+- **its own broker** (any connected one; several strategies may share one). Its orders, stops and charges are that broker's, and in LIVE its money sits in that broker account;
+- **a place in the priority order.** Two LIVE strategies at the same broker never hold the same stock (the broker account sees one holding, and two stop orders on the same shares would clash): when both want it, the one higher up takes it. At different brokers they may both hold it. PAPER strategies may hold the same stock as others.
+
+A strategy is a folder with two files: `strategy.json` (settings, stop/target, the user's risk answers, the rules in plain words) and `strategy.py` (the buy/sell logic). Ready-made ones are in this skill's `library/`; the user's are in `~/ai-trader/strategies/<id>/`. For a user's own strategy, **you write `strategy.py`** from their words, so **any technical rule** works. Every strategy is set up through the same guided chat flow: the user picks from options or types a value, each answer is checked immediately, and nothing is saved until the user has seen the **review screen** and picked **Start**. Users never edit files or type commands.
 
 Scripts: `STRAT` = `<this skill's base directory>/scripts/strategy.py`, `SCAN` = `<base>/../scanner/scripts/scan.py`, `LAB` = `<base>/../strategy-lab/scripts/lab.py`. All print JSON.
 
@@ -17,18 +23,26 @@ Scripts: `STRAT` = `<this skill's base directory>/scripts/strategy.py`, `SCAN` =
 5. **Neutral tone.** Never call a strategy or setting good, safe or better. Explain what each choice does and let the user decide.
 6. **Technical rules only (for now).** Rules can use daily price, volume, indicators, candles, gaps, other stocks' prices and the NIFTY 500. Fundamentals are not supported (P/E, market cap, EPS, ROE, debt, dividends, results, promoter holding...). Before building a user's strategy, run `python3 STRAT check-request --text "<their description>"`. If `technical_only` is false, show its `message` to the user as is, then continue only with the technical parts if they agree, or with a technical replacement they choose. Do the same if a fundamental idea comes up later in the conversation.
 
-The only rule that is the same for every strategy (not asked): **bot-only positions.** The bot never touches holdings outside the bot and never buys a stock the user already holds outside it.
+The rules that are the same for every strategy (not asked): **bot-only positions** (the bot never touches holdings outside the bot and never buys a stock the user already holds outside it) and **one LIVE strategy per stock** (above).
 
 ## The setup flow
-Order: pick → check → settings → risk questions → **"Any more rules?"** → **backtest (optional)** → review → Start. The backtest is the user's choice: they may have tested the strategy elsewhere and only want to automate it. The user can also run `/ai-trader:backtest` on its own any time.
+Order: pick → check → **money, mode and broker** (a new strategy only) → settings → risk questions → **"Any more rules?"** → **backtest (optional)** → review → Start → **account-wide limits** (only when this makes two or more LIVE strategies and they aren't answered yet). The backtest is the user's choice: they may have tested the strategy elsewhere and only want to automate it. The user can also run `/ai-trader:backtest` on its own any time.
 
 ### Step 1 · Pick a strategy
-`python3 STRAT list`. Ask with one pop-up: the ready-made strategies (label = name, description = `style` + one line from `about`), plus **"Describe my own strategy"** (→ "Your own strategy" below, then come back to step 3). If the user already has one set up, mention which is active.
+`python3 STRAT list`. Ask with one pop-up: the ready-made strategies (label = name, description = `style` + one line from `about`), plus **"Describe my own strategy"** (→ "Your own strategy" below, then come back to step 2b). Mention which strategies are already on the bot (`on_bot`, with their money, mode and broker); picking one of those means changing it (see "Changing things later").
 
 ### Step 2 · What it does
 `python3 STRAT draft --id <id>` starts the setup (or resumes an unfinished one), then `python3 STRAT check --id <id>` runs the guardrails and finds recent real signals. Show:
 - `what_it_buys` and `when_it_sells` as two short bullet lists;
 - how many times it would have bought in the last year (`signals_last_year`) and 2–3 recent examples, so the user can check them on a chart.
+
+### Step 2b · Money, mode and broker (a new strategy only)
+Skip this step if the strategy is already on the bot (`STRAT questions` → `step_money` is null). Otherwise ask in one pop-up with 3 questions; `step_money.bot_now` lists what the other strategies already have:
+- **"How much money for <name>?"**: 2–3 round amounts that fit (e.g. ₹50,000 / ₹1,00,000) plus their own. Explain: this strategy sizes every trade on this money only, and its profit or loss stays with it. In LIVE, the money must be in the account of the broker it trades through: the bot never spends more than the strategy's own money, but it doesn't reserve cash at the broker, so the LIVE strategies at one broker together shouldn't get more than the cash kept there.
+- **"PAPER or LIVE?"**: PAPER = real data, simulated orders (no money at risk); LIVE = real orders with real money. No suggestion: the user decides.
+- **"Which broker?"**: the connected brokers from `step_money.brokers` (the `default` one first; description = how it keeps stops, `protection_words`, plus "Manual: you place the orders" and "not tested by the author yet" where they apply, and who already uses it, `used_by`), plus **"Connect another broker"** (→ the `brokers` skill, then come back). With only one connected broker, still show it so the user sees where the orders go.
+
+Save with `STRAT answer --id <id> --field amount --value 50000`, `--field mode --value PAPER` and `--field broker --value zerodha`. Every rupee example in the next steps uses this amount, and the stop wording uses this broker.
 
 ### Step 3 · Strategy settings (Keep / Change)
 `python3 STRAT questions --id <id>` → `step_settings.in_words` lists the stop-loss, target, trailing stop, sell rules and order rules in plain words. Ask in one pop-up: "Keep these settings" (first) / "Change something". If they change something:
@@ -38,15 +52,15 @@ Order: pick → check → settings → risk questions → **"Any more rules?"** 
 - After any settings or logic change, run `STRAT check --id <id>` again (the review requires it).
 
 ### Step 4 · Risk questions (two pop-ups of 4)
-`STRAT questions` → `risk_popup_a` and `risk_popup_b` list all 8, with any earlier answer and, for ready-made strategies, the suggestion plus `suggestion_basis`. Describe every option in rupees for the user's capital:
+`STRAT questions` → `risk_popup_a` and `risk_popup_b` list all 8, with any earlier answer and, for ready-made strategies, the suggestion plus `suggestion_basis`. Describe every option in rupees for **this strategy's money** (`STRAT questions` → `capital`):
 - **Pop-up A:**
   - **risk per trade** (or % of capital per position for a strategy without a stop): "2% = at most ₹2,000 lost per trade if the stop hits";
   - **max positions:** "10 = up to 10 stocks at once; cash still limits it", plus "No limit";
   - **max position size:** "20% = at most ₹20,000 in one stock", plus "No cap";
   - **market filter:** "buy only while NIFTY 500 is above its 200-day average" vs "None".
 - **Pop-up B:**
-  - **weekly loss limit:** "−8% = after a ₹8,000 loss in a week, no new buys until Monday", plus "No limit";
-  - **drawdown halt:** "−30% = if equity falls 30% from its peak, no new buys until you review", plus "No halt";
+  - **weekly loss limit:** "−8% = after this strategy loses ₹8,000 in a week, it makes no new buys until Monday", plus "No limit";
+  - **drawdown halt:** "−30% = if this strategy's money falls 30% from its best level, it makes no new buys until you review", plus "No halt";
   - **stop at broker required** and **stops only move up:** Yes / No, each with one line on what it protects against. If the strategy has no stop, broker stop must be No (the script will say so).
 
 Save every answer with `STRAT answer` (values as JSON: `{"type": "risk", "pct": 2}`, `10`, `null`, `"nifty500 > nifty500_sma(200)"`, `true`). Ask again for any answer the script rejects, explaining its `problem` in plain words.
@@ -69,15 +83,21 @@ Ask with a pop-up: **"Backtest it before you start?"**. Options:
 - **"Backtest it"**: see how these exact rules and risk answers would have traded on past NSE data, with a full report.
 - **"Skip, go to the review"**.
 
-If they choose to backtest, follow the `backtest` skill from its step 2 (period and capital → data check → run → show the result), with the draft folder `~/ai-trader/strategies/drafts/<id>` as the strategy. Then go to the review with `--backtest <output_folder>/summary.json`. If the user changes anything after the backtest, the review refuses that summary (`rerun_backtest`): offer to backtest again, or review without it.
+If they choose to backtest, follow the `backtest` skill from its step 2 (period and capital → data check → run → show the result; suggest this strategy's money as the capital), with the draft folder `~/ai-trader/strategies/drafts/<id>` as the strategy. Then go to the review with `--backtest <output_folder>/summary.json`. If the user changes anything after the backtest, the review refuses that summary (`rerun_backtest`): offer to backtest again, or review without it.
 
 ### Step 7 · Review screen
 1. `python3 STRAT review --id <id> [--backtest <summary.json>]` → show `review_screen` **exactly as returned, inside a code block**.
 2. Ask: **Start with these rules** / **Change something** / **Cancel**.
-   - **Start:** `python3 STRAT confirm --id <id> --activate`. If `open_positions_from_other_strategies` is not empty, explain that those positions keep the stop, target and sell rules of the strategy that opened them.
+   - **Start:** `python3 STRAT confirm --id <id>`. A new strategy goes on the bot with its money and mode (`added_to_bot`, last in the priority order). If `added_to_bot.account_limits_needed` is true, go to step 8.
    - **Change something:** ask which item, go back to that step, save the new answer, then show a fresh review screen.
    - **Cancel:** `python3 STRAT cancel --id <id>`. Nothing is saved.
-3. Tell the user in one line: the bot follows these rules from the next `/trading-day`, and every run shows them at the top. In LIVE mode, say that real orders will follow them.
+3. Tell the user in one line: the bot follows these rules from the next `/trading-day`, and every run shows them at the top. For a LIVE strategy, say that real orders will follow them. If there are now two or more strategies, offer to change the priority order (`STRAT order`).
+
+### Step 8 · Account-wide limits (once two or more strategies are LIVE)
+Each strategy already has its own weekly loss limit and drawdown halt. With two or more LIVE strategies, also ask for the **whole LIVE account** (one pop-up, 2 questions, no suggestion; "None" is fine):
+- **account weekly loss limit:** "−8% = after the LIVE strategies together lose 8% of their money in a week, none of them buys until Monday";
+- **account drawdown halt:** "−25% = if all LIVE money together falls 25% from its best level, no LIVE strategy buys until you review".
+Save with `python3 STRAT account-risk --weekly <8|none> --halt <25|none>`. Until it's answered, `JOURNAL status` blocks new LIVE buys (`account_limits_not_confirmed`); exits keep running. PAPER strategies never count toward these limits.
 
 ## Your own strategy (described in plain words)
 1. `python3 STRAT check-request --text "<description>"`. If it finds fundamentals, show its `message` (see rule 6) before going on.
@@ -120,10 +140,16 @@ If they choose to backtest, follow the `backtest` skill from its step 2 (period 
    - technical data only (rule 6).
 
 ## Changing things later
-- **"Change my risk" / "change the stop" / "add a rule"** etc.: `STRAT draft --id <active>` pre-fills the current answers. Ask only what they want to change (a new rule follows step 5), then the optional backtest (step 6), the review screen (step 7) and confirm. A changed strategy gets a new version (v1.0 → v1.1); the old one is archived for rollback.
-- **"Switch strategy":** step 1. If the other strategy is already set up and the user doesn't want changes, show `STRAT show --id <id>` and confirm with a pop-up before `STRAT activate --id <id>`.
+- **"Change my risk" / "change the stop" / "add a rule"** etc.: ask which strategy if there are several, then `STRAT draft --id <id>` pre-fills the current answers. Ask only what they want to change (a new rule follows step 5), then the optional backtest (step 6), the review screen (step 7) and confirm. A changed strategy gets a new version (v1.0 → v1.1); the old one is archived for rollback.
+- **"Add another strategy":** the setup flow from step 1. If the strategy was set up before (confirmed, not on the bot) and the user wants no changes, show `STRAT show --id <id>`, ask money, mode and broker, confirm with a pop-up, then `STRAT add --id <id> --amount <₹> --mode <PAPER|LIVE> --broker <id>`.
+- **"Switch strategy"** (replace one with another): add the new one, then pause the old one. Say that the old one's open positions keep their stops, targets and sell rules until they close; remove it after that if they like.
+- **"Pause / stop <strategy>":** `STRAT pause --id <id>`: no new buys, its open positions are still managed until they close. **"Resume":** `STRAT resume --id <id>`. **"Remove":** `STRAT remove --id <id>`; it refuses while the strategy has open positions (pause it instead). Its history stays in the journal and on the dashboard.
+- **"Give <strategy> more / less money":** confirm the new total with a pop-up, then `STRAT set-amount --id <id> --amount <new total ₹>`. The difference counts as money added or taken out, not as profit or loss. It can't go below what's already invested in its open positions.
+- **"Move <strategy> to LIVE / PAPER":** confirm in a pop-up (say plainly that LIVE means real orders; ask the amount for the new mode, default = what it's worth now), then `STRAT set-mode --id <id> --mode LIVE --amount <₹>`. Its open positions stay in the old mode until they close. If `account_limits_needed` comes back true, go to step 8.
+- **"Trade <strategy> through another broker":** `STRAT brokers` lists the connected ones (none fits → the `brokers` skill first). Confirm in a pop-up, then `STRAT set-broker --id <id> --broker <new>`. It refuses while the strategy has open LIVE positions at its old broker (their stop orders are there): say so, and offer to pause it until they close. For a LIVE strategy, remind the user to move its money (`note`) into the new broker account.
+- **"Change the order":** `STRAT order --ids a,b,c` (first = takes a stock first when two LIVE strategies at the same broker want it).
 - Existing positions keep their broker stops and targets. New rules apply to new entries, and exit rules apply from the next run.
-- **"What am I running?":** `STRAT summary` (short) or `STRAT show --id <id>` (full).
+- **"What am I running?":** `STRAT bot` (money, mode, broker, status, order), `STRAT summary` (short rules) or `STRAT show --id <id>` (full). For the numbers, the `dashboard` skill.
 
 ## Ready-made strategies
 | id | Style | Idea |

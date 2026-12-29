@@ -47,12 +47,12 @@ INDEX_LABELS = {"nifty50": "NIFTY 50", "nifty100": "NIFTY 100", "nifty200": "NIF
 
 # The risk block: every key must be answered by the user before the bot trades the strategy.
 RISK_FIELDS = {
-    "sizing": "how big each position is: {'type': 'risk', 'pct': R} risks R% of equity between entry and stop; "
-              "{'type': 'fixed_pct', 'pct': P} puts P% of equity in each position",
-    "max_positions": "most open positions at once (null = no limit; cash still limits it)",
+    "sizing": "how big each position is: {'type': 'risk', 'pct': R} risks R% of the strategy's equity (its own money) "
+              "between entry and stop; {'type': 'fixed_pct', 'pct': P} puts P% of its equity in each position",
+    "max_positions": "most open positions of this strategy at once (null = no limit; its cash still limits it)",
     "max_position_pct": "largest single position as % of equity (null = no cap)",
-    "weekly_loss_limit_pct": "no new entries for the rest of the week after a week's loss of this % (null = no weekly limit)",
-    "halt_drawdown_pct": "no new entries while equity is this % below its highest level (null = no halt)",
+    "weekly_loss_limit_pct": "no new entries for the rest of the week after this strategy loses this % in a week (null = no weekly limit)",
+    "halt_drawdown_pct": "no new entries while this strategy's equity is this % below its best level (null = no halt)",
     "regime": "market filter: a rule on the NIFTY 500 index, e.g. 'nifty500 > nifty500_sma(200)'; "
               "false that day -> no new entries (null = no market filter)",
     "broker_stop_required": "true = every position must have a stop order kept at the broker (a GTT / OCO); if it can't be "
@@ -1110,10 +1110,28 @@ _LEGACY_PARAMS = {"rank_entry", "vol_mult", "rsi_min", "rsi_max", "max_ext_pct",
 
 
 def config():
-    """config.json, moved to the multi-strategy layout on first use (backup kept as config.v1.backup.json)."""
+    """config.json in the current layout. Older layouts move forward once on first use:
+    v1.0 (flat momentum settings) -> one strategy file (backup config.v1.backup.json), and
+    one active strategy with one capital and one mode -> a list of strategies, each with its own money and
+    PAPER/LIVE mode (backup config.v4.backup.json)."""
     c = read_json(CONFIG)
-    if c is None or "active_strategy" in c:
-        return c
+    if c is None:
+        return None
+    if "active_strategy" not in c and "strategies" not in c:
+        c = _migrate_v1(c)
+    if "strategies" not in c:
+        c = _migrate_multi(c)
+    if any(not e.get("broker") for e in strategy_entries(c, removed=True)):
+        # every strategy names its broker (each can trade through a different one); before that, all used the bot's
+        dflt = c.get("broker") or DEFAULT_BROKER
+        for e in strategy_entries(c, removed=True):
+            e.setdefault("broker", dflt)
+            e["broker"] = e["broker"] or dflt
+        write_json(CONFIG, c)
+    return c
+
+
+def _migrate_v1(c):
     shutil.copy(CONFIG, HOME / "config.v1.backup.json")
     lib = LIBRARY / LEGACY_ID
     st = read_json(lib / SETTINGS_FILE)
@@ -1149,9 +1167,69 @@ def config():
     return c
 
 
+def _csv_rows(path):
+    import csv
+    if not Path(path).exists():
+        return []
+    with Path(path).open() as fh:
+        return list(csv.DictReader(fh))
+
+
+def _migrate_multi(c):
+    """One active strategy + one capital + one mode (Parts 2-4) -> the strategies list (Part 6).
+    The bot's capital becomes the active strategy's money, in the mode the bot was in, from the day the bot
+    started, so equity, P&L and drawdown carry on exactly as before. Older trades in the other mode (e.g. PAPER
+    before going LIVE) become that strategy's finished PAPER book, funded with the same capital."""
+    shutil.copy(CONFIG, HOME / "config.v4.backup.json")
+    mode = (c.get("mode") or "PAPER").upper()
+    cap = float(c.get("capital") or 100000)
+    sid = c.get("active_strategy")
+    daily = _csv_rows(HOME / "journal" / "daily.csv")
+    trades = _csv_rows(HOME / "journal" / "trades.csv")
+    pos = (read_json(HOME / "positions.json", {}) or {}).get("positions", [])
+    dates = [r["date"] for r in daily if r.get("date")] + [t.get("entry_date") for t in trades if t.get("entry_date")] \
+        + [p.get("entry_date") for p in pos if p.get("entry_date")]
+    start = min([c.get("created") or _today()] + dates)
+    strategies = []
+    if sid:
+        first = {}  # mode -> first day it was used
+        for d, m in [(r["date"], r.get("mode")) for r in daily] + [(t.get("entry_date"), t.get("mode")) for t in trades] \
+                + [(p.get("entry_date"), p.get("mode")) for p in pos]:
+            m = (m or mode).upper()
+            if d and (m not in first or d < first[m]):
+                first[m] = d
+        funding = [{"date": start if m == mode else first[m], "mode": m, "change": cap,
+                    "note": "the bot's capital before multi-strategy" if m == mode else
+                            f"the bot's capital while it ran in {m} before multi-strategy"}
+                   for m in sorted(first) if m != mode] + \
+                  [{"date": min(start, first.get(mode, start)), "mode": mode, "change": cap,
+                    "note": "the bot's capital before multi-strategy"}]
+        strategies.append({"id": sid, "mode": mode, "status": "active", "added": start,
+                           "broker": c.get("broker") or DEFAULT_BROKER, "funding": funding})
+    for k in ("active_strategy", "mode", "capital"):
+        c.pop(k, None)
+    c["strategies"] = strategies
+    c["legacy_mode"] = mode  # positions / journal rows written without a mode were in this one
+    c["account_risk"] = c.get("account_risk") or {}
+    c["multi_strategy_since"] = _today()
+    write_json(CONFIG, c)
+    return c
+
+
+def strategy_entries(c=None, removed=False):
+    """The strategies the bot runs, in priority order (first = takes a stock first when two LIVE strategies want it)."""
+    c = c if c is not None else config()
+    res = list((c or {}).get("strategies") or [])
+    return res + list((c or {}).get("removed_strategies") or []) if removed else res
+
+
 def active_id():
-    c = config()
-    return (c or {}).get("active_strategy")
+    """The first strategy in priority order that isn't paused (default for commands that work on one strategy)."""
+    ents = strategy_entries()
+    for e in ents:
+        if e.get("status", "active") == "active":
+            return e["id"]
+    return ents[0]["id"] if ents else None
 
 
 # ---------------------------------------------------------------- the broker the bot trades through
@@ -1166,7 +1244,20 @@ KEPT_AT_BROKER = ("two_leg", "single")  # protection that stays at the broker be
 
 
 def active_broker_id():
+    """The default broker: suggested for new strategies (each strategy names its own broker)."""
     return (config() or {}).get("broker") or DEFAULT_BROKER
+
+
+def default_broker_id(c=None):
+    c = c if c is not None else config()
+    return (c or {}).get("broker") or DEFAULT_BROKER
+
+
+def strategy_broker_id(sid=None, c=None):
+    """The broker a strategy trades through (its own choice; default broker if it isn't on the bot)."""
+    c = c if c is not None else config()
+    e = next((x for x in strategy_entries(c, removed=True) if x["id"] == sid), None) if sid else None
+    return (e or {}).get("broker") or default_broker_id(c)
 
 
 def broker_profile(bid=None):
@@ -1190,9 +1281,10 @@ def broker_words(prof=None):
             "order_name": prof.get("protect_order_name") or "GTT order"}
 
 
-def broker_costs():
-    """(brokerage per order, DP charge per sell) of the active broker for backtests; None = the Zerodha defaults."""
-    prof = broker_profile()
+def broker_costs(bid=None):
+    """(brokerage per order, DP charge per sell) of a broker (default: the default broker) for backtests;
+    None = the Zerodha defaults."""
+    prof = broker_profile(bid)
     if not prof or prof.get("id") == DEFAULT_BROKER:
         return None
     ch = prof.get("charges") or {}

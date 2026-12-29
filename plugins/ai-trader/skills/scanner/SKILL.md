@@ -1,6 +1,6 @@
 ---
 name: scanner
-description: The AI Trader's scanner - runs any strategy (its strategy.py logic + strategy.json settings; the active one by default) on free NSE end-of-day data (no login), returns signals with limit price, stop, target and size, and checks open positions for stops, targets, trailing stops, sell rules and position rules. Use to scan for signals, explain why a stock did or didn't qualify, or update NSE data.
+description: The AI Trader's scanner - runs any strategy (its strategy.py logic + strategy.json settings), or every strategy on the bot at once, on free NSE end-of-day data (no login), returns signals with limit price, stop, target and size, and checks open positions for stops, targets, trailing stops, sell rules and position rules. Use to scan for signals, explain why a stock did or didn't qualify, or update NSE data.
 ---
 
 # Scanner
@@ -26,7 +26,8 @@ Each strategy is a folder: `strategy.json` (settings) + `strategy.py` (logic). T
 
 ## Commands
 - `python3 scripts/scan.py update` downloads missing days.
-- `python3 scripts/scan.py scan --equity 100000` scans with the active strategy. The JSON has:
+- `python3 scripts/scan.py scan-all` scans **every strategy on the bot** in priority order on one data panel (what `trading-day` uses). Each strategy is sized on its own money (`book`), with `qty_est` cut to the cash it has left; it manages only its own positions; a LIVE strategy's signal for a stock a LIVE position already holds moves to `signals_already_held` (`held_by`); a paused strategy's signals go to `signals_paused`. Saved as `~/ai-trader/runs/scan_<date>_all.json` (`strategies[]` = one part per strategy, shaped like a single scan, plus `mode`, `status`, `priority`, `book`).
+- `python3 scripts/scan.py scan --strategy <id> --equity 100000` scans one strategy (default: the first on the bot) with only its own positions. The JSON has:
   - `strategy`, `strategy_version`, and `risk_confirmed` (false = the user hasn't answered this strategy's risk questions, so **don't trade it**);
   - `regime.new_entries_allowed`;
   - `signals`, each with `limit_price`, `skip_if_open_above`, `stop_type`, then `stop_level` (fixed chart level) or `stop_distance` (₹, measured from the fill), `target_type`/`target_value`/`target_est`, `trail`, `qty_est` and `priority`;
@@ -38,7 +39,7 @@ Each strategy is a folder: `strategy.json` (settings) + `strategy.py` (logic). T
   - Output folder `~/ai-trader/backtests/<strategy>_<version>_<from>_<to>/`: `report.html` (charts + every trade, `scripts/report.py`), `summary.json`, `trades.csv`, `equity.csv`. The JSON has `summary_card` (show as is) and `report`.
   - More than 40 missing days → it stops with `"problem": "data_missing"` and a `data_plan` (download year by year first: `scan.py update --from --to`).
   - The universe is a monthly point-in-time proxy for the strategy's index, built from 6-month traded value (NIFTY 500 = top 500, Midcap 150 = ranks 101–250, ...), including delisted stocks.
-  - It counts delivery costs (the active broker's brokerage and DP charge), and simulates the weekly loss limit and drawdown halt (`--no-limits` to turn them off).
+  - It counts delivery costs (the brokerage and DP charge of the strategy's broker), and simulates the weekly loss limit and drawdown halt (`--no-limits` to turn them off).
   - It reports the full period, the first and second half of the period (`in_sample` / `out_of_sample`, split at `split_date`, the middle of the period unless `--split <date>`), year by year, the worst week and month, and `risk_suggestions` for the risk questions.
   - Performance metrics (`scripts/metrics.py`): `full.performance` (`strategy` and `benchmark`: Sharpe, Sortino, Calmar, Omega, volatility, drawdown length/recovery, ulcer index, VaR, best/worst day/month/year; `vs_benchmark`: beta, alpha, correlation, up/down capture, tracking error, information ratio), `full.trade_stats` (profit factor, expectancy, payoff ratio, largest win/loss, charges ...) and `analysis` (trade return distribution, winning/losing streaks, time patterns). Sharpe/Sortino/alpha use a 6% yearly risk-free rate (`--risk-free`).
   - Benchmark: the strategy's own index, or `benchmark` in its strategy.json (`"none"` = no comparison); `--benchmark <id>` overrides one run. Keys are `benchmark_*` and `summary.benchmark` = {id, name, from, partial}. Index closes other than NIFTY 500 live in `~/ai-trader/data/indices.json`; `scan.py update-indices --from --to` fills them for days cached before this existed (data-plan reports `benchmark_days_missing`).
